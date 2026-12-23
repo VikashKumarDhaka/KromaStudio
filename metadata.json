@@ -1,0 +1,6 @@
+{
+  "name": "Kroma Studio",
+  "description": "Offline-first non-destructive photo and video editing studio with multi-layer color grading, tone curves, histograms, multi-track video timeline, keyframes, subtitles, audio mixer, and Media3 export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

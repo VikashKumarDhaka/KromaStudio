@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">Kroma Studio</string>
+    <string name="tagline">Non-destructive photo &amp; video mastering</string>
+    <string name="action_import_photo">Import Photo</string>
+    <string name="action_import_video">Import Video</string>
+    <string name="action_export">Export</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_compare">Compare</string>
+    <string name="mode_quick">Quick</string>
+    <string name="mode_pro">Pro</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_photo">Photo</string>
+    <string name="nav_video">Video</string>
+    <string name="nav_projects">Projects</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_undo">Undo last edit</string>
+    <string name="cd_redo">Redo edit</string>
+    <string name="cd_compare">Hold to compare before and after</string>
+    <string name="cd_export">Open export sheet</string>
+    <string name="cd_play_pause">Play or pause timeline</string>
+    <string name="cd_split_clip">Split clip at playhead</string>
+    <string name="cd_freeze_frame">Insert freeze frame</string>
+    <string name="cd_add_keyframe">Toggle keyframe at playhead</string>
+    <string name="cd_record_voiceover">Record voiceover track</string>
+    <string name="cd_theme_toggle">Toggle dark and light theme</string>
+    <string name="cd_app_logo">Kroma Studio logo</string>
+    <string name="cd_hero_banner">Darkroom photography lens hero banner</string>
+    <string name="cd_photo_canvas">Photo editing canvas</string>
+    <string name="cd_video_preview">Video editing preview</string>
+    <string name="cd_delete_project">Delete project</string>
+    <string name="cd_duplicate_project">Duplicate project</string>
+    <string name="cd_rename_project">Rename project</string>
+</resources>
