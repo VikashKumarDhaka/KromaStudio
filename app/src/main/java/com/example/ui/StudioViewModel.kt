@@ -124,19 +124,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackControllerInitialized = false
     val playbackController by lazy {
         playbackControllerInitialized = true
-        com.example.engine.UnifiedPlaybackController(application).also { controller ->
-            controller.setPositionPersistenceListener { track, pos ->
-                com.example.engine.MediaLibraryEngine.recordPlaybackPosition(application, track, pos)
-            }
+        com.example.engine.PlaybackRuntime.acquireUi(application).also { controller ->
             viewModelScope.launch {
                 controller.state.collect { _playbackState.value = it }
-            }
-            // One lifecycle-owned poller, including mini-player and off-screen playback.
-            viewModelScope.launch {
-                while (true) {
-                    delay(200L)
-                    controller.pollPositionAndAbLoop()
-                }
             }
         }
     }
@@ -189,14 +179,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             seedSampleProjectsIfEmpty()
         }
         initTts(application)
-        viewModelScope.launch {
-            while (true) {
-                delay(1000)
-                if (playbackControllerInitialized && playbackController.state.value.sleepTimerRemainingSec > 0) {
-                    playbackController.tickSleepTimerOneSecond()
-                }
-            }
-        }
     }
 
     private fun initTts(app: Application) {
@@ -1283,7 +1265,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         if (playbackControllerInitialized) {
-            try { playbackController.release() } catch (_: Throwable) {}
+            com.example.engine.PlaybackRuntime.releaseUi()
         }
         try { tts?.shutdown() } catch (_: Throwable) {}
         try { voiceRecorder?.release() } catch (_: Throwable) {}

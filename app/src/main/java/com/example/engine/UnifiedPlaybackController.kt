@@ -20,7 +20,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.session.MediaSession
 import com.example.model.AudioTrackOption
 import com.example.model.LyricLine
 import com.example.model.MediaTechnicalInfo
@@ -107,12 +106,11 @@ class UnifiedPlaybackController(context: Context) {
             /* handleAudioFocus = */ true
         )
         .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
         .apply {
             setSeekParameters(SeekParameters.EXACT)
         }
-
-    private var mediaSession: MediaSession? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -130,16 +128,6 @@ class UnifiedPlaybackController(context: Context) {
     private var lastPersistedMs: Long? = null
 
     @Volatile private var onPositionPersisted: ((MediaTrackItem, Long) -> Unit)? = null
-
-    private fun ensureMediaSession() {
-        if (mediaSession == null) {
-            try {
-                mediaSession = MediaSession.Builder(appContext, exoPlayer).build()
-            } catch (t: Throwable) {
-                DiagnosticLogger.warn("Playback", "mediaSession", "MediaSession unavailable on host: ${t.message}")
-            }
-        }
-    }
 
     fun setPositionPersistenceListener(listener: (MediaTrackItem, Long) -> Unit) {
         onPositionPersisted = listener
@@ -376,9 +364,7 @@ class UnifiedPlaybackController(context: Context) {
             _state.update { it.copy(queue = queue, currentIndex = index, errorMessage = null) }
             shuffleOrder = PlaybackQueuePolicy.reconcileOrder(queue, shuffleOrder)
             switchMode(if (canonical.isVideo) mode else PlaybackMode.AUDIO_ONLY)
-            if (positions.pending != null) resumeAfterSeek = true
-            else if (positions.blocked || exoPlayer.playbackState == Player.STATE_ENDED) togglePlayPause()
-            else exoPlayer.play()
+            resume()
         } else {
             selectTrack(queue, index, mode)
         }
@@ -418,7 +404,7 @@ class UnifiedPlaybackController(context: Context) {
             )
         }
         try {
-            ensureMediaSession()
+            if (autoPlay) PlaybackRuntime.ensureService(appContext)
             exoPlayer.playWhenReady = false
             val item = MediaItem.Builder()
                 .setUri(Uri.parse(track.uri))
@@ -653,14 +639,21 @@ class UnifiedPlaybackController(context: Context) {
 
     fun togglePlayPause() {
         if (!isActiveMedia()) return
+        val wantsPlayback = if (positions.pending != null) resumeAfterSeek else
+            exoPlayer.playWhenReady && exoPlayer.playbackState != Player.STATE_ENDED && !positions.blocked
+        if (wantsPlayback) pause() else resume()
+    }
+
+    /** Idempotent play entry for UI and lock-screen/headset commands. */
+    fun resume() {
+        if (!isActiveMedia()) return
+        PlaybackRuntime.ensureService(appContext)
         if (positions.pending != null) {
-            resumeAfterSeek = !resumeAfterSeek
+            resumeAfterSeek = true
         } else if (positions.blocked || exoPlayer.playbackState == Player.STATE_ENDED) {
             val target = if (exoPlayer.playbackState == Player.STATE_ENDED && !positions.blocked) 0L else lastValidPositionMs
             seekTo(target)
             if (positions.pending != null) resumeAfterSeek = true
-        } else if (exoPlayer.playWhenReady) {
-            pause()
         } else {
             exoPlayer.play()
         }
@@ -731,16 +724,22 @@ class UnifiedPlaybackController(context: Context) {
         }
     }
 
+    private var sleepDeadlineMs: Long = 0L
+
     fun setSleepTimerMinutes(minutes: Int) {
-        _state.update { it.copy(sleepTimerRemainingSec = (minutes * 60).coerceAtLeast(0)) }
+        val seconds = minutes.coerceIn(0, 1440) * 60
+        sleepDeadlineMs = if (seconds > 0) SystemClock.elapsedRealtime() + seconds * 1000L else 0L
+        _state.update { it.copy(sleepTimerRemainingSec = seconds) }
     }
 
     fun tickSleepTimerOneSecond() {
-        val rem = _state.value.sleepTimerRemainingSec
-        if (rem <= 0) return
-        val next = rem - 1
+        if (sleepDeadlineMs == 0L) return
+        val next = ((sleepDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L) + 999L).div(1000L).toInt()
         _state.update { it.copy(sleepTimerRemainingSec = next) }
-        if (next == 0) pause()
+        if (next == 0) {
+            sleepDeadlineMs = 0L
+            pause()
+        }
     }
 
     private fun retryPendingSeek(): Boolean = try {
@@ -918,12 +917,12 @@ class UnifiedPlaybackController(context: Context) {
         }
     }
 
+    fun checkpoint() { persistCurrentPosition() }
+
     fun release() {
         persistCurrentPosition()
         try { equalizer?.release() } catch (_: Throwable) {}
         try { bassBoost?.release() } catch (_: Throwable) {}
-        try { mediaSession?.release() } catch (_: Throwable) {}
-        mediaSession = null
         try { exoPlayer.release() } catch (_: Throwable) {}
     }
 }

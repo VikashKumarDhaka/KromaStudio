@@ -13,6 +13,8 @@
     <!-- Install-time permissions for optional HTTP/HLS/DASH streaming and background audio playback -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
@@ -81,6 +83,14 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
+
+        <service android:name=".engine.KromaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"
