@@ -53,3 +53,5 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Service acceptance: screen-off playback, app background and recent-task swipe, headset play/pause, seek via system controls, resume UI without duplicate players, sleep timer, queue transition, audio focus and explicit system stop. Private service does not advertise a browsable external media catalog.
 
 - Stage 3A validation run 51639409235 caught one Kotlin Compose nested-scope error (`maxHeight` inside ColumnScope). Capture the constraint in BoxWithConstraints before invoking the inner column; re-run unchanged gates.
+
+- Stage 4A validation run 51640688909 caught the new fitted-letterbox pan regression: vertical pan still used the old viewport-only bound. Correct both axes to use fitted content dimensions; retain the failing regression test and rerun unchanged gates.

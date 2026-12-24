@@ -96,7 +96,7 @@ object ViewportMath {
     ): Offset {
         if (scale <= 1.01f) return Offset.Zero
         val maxX = ((contentWidth * scale - viewportWidth) * 0.5f).coerceAtLeast(0f)
-        val maxY = ((viewportHeight * (scale - 1f)) * 0.55f).coerceAtLeast(0f)
+        val maxY = ((contentHeight * scale - viewportHeight) * 0.5f).coerceAtLeast(0f)
         return Offset(panX.coerceIn(-maxX, maxX), panY.coerceIn(-maxY, maxY))
     }
 
