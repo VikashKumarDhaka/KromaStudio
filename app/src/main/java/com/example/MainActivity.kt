@@ -98,7 +98,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
     val customPresets by vm.customPresets.collectAsStateWithLifecycle()
     val exportLogs by vm.exportLogs.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val playbackState by vm.playbackController.state.collectAsStateWithLifecycle()
+    val playbackState by vm.playbackState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -114,7 +114,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
         val err = playbackState.errorMessage
         if (!err.isNullOrBlank()) {
             snackbarHostState.showSnackbar(err)
-            vm.playbackController.clearError()
+            vm.clearPlaybackError()
         }
     }
 
@@ -182,7 +182,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { vm.playbackController.togglePlayPause() }) {
+                                IconButton(onClick = { vm.togglePlaybackPlayPause() }) {
                                     Icon(
                                         if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",

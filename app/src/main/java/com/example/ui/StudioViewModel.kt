@@ -118,10 +118,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val db = StudioDatabase.getInstance(application)
     val repository = StudioRepository(db.studioDao())
     val preferences = StudioPreferences(application)
+    private val _playbackState = MutableStateFlow(com.example.engine.PlaybackUiState())
+    val playbackState: StateFlow<com.example.engine.PlaybackUiState> = _playbackState.asStateFlow()
+
     private var playbackControllerInitialized = false
     val playbackController by lazy {
         playbackControllerInitialized = true
-        com.example.engine.UnifiedPlaybackController(application)
+        com.example.engine.UnifiedPlaybackController(application).also { controller ->
+            viewModelScope.launch {
+                controller.state.collect { _playbackState.value = it }
+            }
+        }
+    }
+
+    fun clearPlaybackError() {
+        if (playbackControllerInitialized) playbackController.clearError()
+    }
+
+    fun togglePlaybackPlayPause() {
+        if (playbackControllerInitialized) playbackController.togglePlayPause()
     }
 
     private val _uiState = MutableStateFlow(StudioUiState())

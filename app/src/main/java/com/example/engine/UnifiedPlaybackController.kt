@@ -75,7 +75,17 @@ class UnifiedPlaybackController(context: Context) {
         .setHandleAudioBecomingNoisy(true)
         .build()
 
-    val mediaSession: MediaSession = MediaSession.Builder(appContext, exoPlayer).build()
+    private var mediaSession: MediaSession? = null
+
+    private fun ensureMediaSession() {
+        if (mediaSession == null) {
+            try {
+                mediaSession = MediaSession.Builder(appContext, exoPlayer).build()
+            } catch (_: Throwable) {
+                // Keep playback working even if the host device disallows MediaSession creation
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -189,6 +199,7 @@ class UnifiedPlaybackController(context: Context) {
 
     private fun loadCurrentTrack(track: MediaTrackItem, mode: PlaybackMode) {
         try {
+            ensureMediaSession()
             val item = MediaItem.Builder()
                 .setUri(Uri.parse(track.uri))
                 .setMediaId(track.id)
@@ -382,7 +393,8 @@ class UnifiedPlaybackController(context: Context) {
     fun release() {
         try { equalizer?.release() } catch (_: Throwable) {}
         try { bassBoost?.release() } catch (_: Throwable) {}
-        try { mediaSession.release() } catch (_: Throwable) {}
+        try { mediaSession?.release() } catch (_: Throwable) {}
+        mediaSession = null
         try { exoPlayer.release() } catch (_: Throwable) {}
     }
 }
