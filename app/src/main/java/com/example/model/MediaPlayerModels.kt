@@ -54,7 +54,10 @@ data class MediaTechnicalInfo(
     val bitrateKbps: Int = 0,
     val videoDecoder: String = "",
     val audioDecoder: String = "",
-    val isSeekable: Boolean = true
+    val isSeekable: Boolean = true,
+    val displayAspectRatio: Float = 0f,
+    val displayWidth: Int = 0,
+    val displayHeight: Int = 0
 ) {
     val summary: String
         get() = buildList {

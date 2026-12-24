@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -73,6 +74,9 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -107,6 +111,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -125,6 +130,7 @@ import com.example.engine.DiagnosticLogger
 import com.example.engine.MediaExportManager
 import com.example.engine.SrtCodec
 import com.example.engine.UnifiedPlaybackController
+import com.example.engine.VideoLayoutPolicy
 import com.example.model.MediaTrackItem
 import com.example.model.PlaybackMode
 import com.example.model.PlayerAspectMode
@@ -142,6 +148,7 @@ import kotlin.math.abs
 fun VideoPlayerScreen(
     controller: UnifiedPlaybackController,
     onBack: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onSwitchToAudioPlayer: () -> Unit,
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -151,6 +158,8 @@ fun VideoPlayerScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val state by controller.state.collectAsStateWithLifecycle()
+    val hasVideo = state.currentTrack?.isVideo == true && state.mode == PlaybackMode.VIDEO
+    LaunchedEffect(controller) { if (state.currentTrack?.isVideo == true) controller.switchMode(PlaybackMode.VIDEO) }
 
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -163,7 +172,14 @@ fun VideoPlayerScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioTrackDialog by remember { mutableStateOf(false) }
     var showAdvancedDialog by remember { mutableStateOf(false) }
-    var showRemainingTime by remember { mutableStateOf(true) }
+    var showRemainingTime by remember { mutableStateOf(false) }
+    var showTopMenu by remember { mutableStateOf(false) }
+    var showToolsMenu by remember { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var showAspectMenu by remember { mutableStateOf(false) }
+    var showOrientationMenu by remember { mutableStateOf(false) }
+    val menusOpen = showTopMenu || showToolsMenu || showSpeedMenu || showAspectMenu || showOrientationMenu ||
+        showStreamDialog || showSubDialog || showInfoDialog || showAudioTrackDialog || showAdvancedDialog || showQueueSheet
 
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var screenBrightness by remember { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.7f) }
@@ -198,19 +214,23 @@ fun VideoPlayerScreen(
     }
     BackHandler(onBack = handleBack)
 
-    // Apply orientation policy seamlessly without recreating ExoPlayer
-    LaunchedEffect(state.orientationMode, state.techInfo.width, state.techInfo.height, state.techInfo.rotationDeg) {
+    val displayAspect = VideoLayoutPolicy.displayAspect(state.techInfo.width, state.techInfo.height,
+        state.techInfo.rotationDeg, state.techInfo.displayAspectRatio)
+    LaunchedEffect(state.currentTrack?.uri) {
+        videoZoom = 1f
+        videoPan = Offset.Zero
+        showControls = true
+        isLocked = false
+    }
+    LaunchedEffect(state.orientationMode, displayAspect, hasVideo) {
         val act = activity ?: return@LaunchedEffect
-        val isRotated = state.techInfo.rotationDeg == 90 || state.techInfo.rotationDeg == 270
-        val effW = if (isRotated) state.techInfo.height else state.techInfo.width
-        val effH = if (isRotated) state.techInfo.width else state.techInfo.height
         act.requestedOrientation = when (state.orientationMode) {
             PlayerOrientationMode.AUTO_VIDEO -> when {
-                effW > 0 && effH > 0 && effW > effH -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                effW > 0 && effH > 0 && effH > effW -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                hasVideo && displayAspect > 1.05f -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                hasVideo && displayAspect > 0f && displayAspect < 0.95f -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
-            PlayerOrientationMode.DEVICE -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            PlayerOrientationMode.DEVICE -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             PlayerOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             PlayerOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             PlayerOrientationMode.LOCKED -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
@@ -218,11 +238,11 @@ fun VideoPlayerScreen(
     }
 
     // Immersive system bars matching auto-hiding controls
-    LaunchedEffect(showControls) {
+    LaunchedEffect(showControls, hasVideo) {
         val window = activity?.window ?: return@LaunchedEffect
         val insets = WindowCompat.getInsetsController(window, view)
         insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (showControls) {
+        if (showControls || !hasVideo) {
             insets.show(WindowInsetsCompat.Type.systemBars())
         } else {
             insets.hide(WindowInsetsCompat.Type.systemBars())
@@ -244,8 +264,8 @@ fun VideoPlayerScreen(
     }
 
 
-    LaunchedEffect(showControls, state.isPlaying, state.isScrubbing, showQueueSheet) {
-        if (showControls && state.isPlaying && !isLocked && !state.isScrubbing && !showQueueSheet) {
+    LaunchedEffect(showControls, state.isPlaying, state.isScrubbing, menusOpen, isLocked) {
+        if (showControls && state.isPlaying && !isLocked && !state.isScrubbing && !menusOpen) {
             delay(4200)
             showControls = false
         }
@@ -270,15 +290,27 @@ fun VideoPlayerScreen(
             .background(Color.Black)
     ) {
         val isLandscapeLayout = maxWidth > maxHeight
+        val density = LocalDensity.current
+        val forcedAspect = when (aspectMode) {
+            PlayerAspectMode.R_16_9 -> 16f / 9f
+            PlayerAspectMode.R_4_3 -> 4f / 3f
+            else -> 0f
+        }
+        val viewport = when {
+            forcedAspect > 0f -> VideoLayoutPolicy.fitViewport(maxWidth.value, maxHeight.value, forcedAspect)
+            aspectMode == PlayerAspectMode.ORIGINAL -> VideoLayoutPolicy.originalViewport(maxWidth.value, maxHeight.value,
+                with(density) { state.techInfo.displayWidth.toDp().value }, with(density) { state.techInfo.displayHeight.toDp().value }, displayAspect)
+            else -> VideoLayoutPolicy.Viewport(maxWidth.value, maxHeight.value)
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(isLocked, state.seekIntervalSec) {
                     detectTapGestures(
-                        onTap = { showControls = !showControls },
+                        onTap = { if (hasVideo) showControls = !showControls },
                         onDoubleTap = { off ->
-                            if (!isLocked && state.hasActiveMedia) {
+                            if (!isLocked && hasVideo) {
                                 val intervalMs = state.seekIntervalSec * 1000L
                                 if (off.x < size.width * 0.42f) {
                                     controller.stepRelative(-intervalMs)
@@ -301,7 +333,7 @@ fun VideoPlayerScreen(
                         }
                     )
                 }
-                .pointerInput(isLocked, state.hasActiveMedia) {
+                .pointerInput(isLocked, hasVideo) {
                     if (!isLocked) {
                         awaitEachGesture {
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -359,7 +391,7 @@ fun VideoPlayerScreen(
                                             else if (firstDown.position.x < size.width / 2f) "BRIGHT" else "VOL"
                                         }
                                         when (dragMode) {
-                                            "SEEK" -> if (state.hasActiveMedia) {
+                                            "SEEK" -> if (hasVideo) {
                                                 // Coalesced scrub preview: ExoPlayer is ONLY seeked once finger lifts!
                                                 val deltaMs = ((totalDx / size.width.coerceAtLeast(1)) * 90_000f).toLong()
                                                 dragSeekAccumMs = deltaMs
@@ -406,7 +438,7 @@ fun VideoPlayerScreen(
                     }
                 }
         ) {
-            if (state.hasActiveMedia && state.mode == PlaybackMode.VIDEO) {
+            if (hasVideo && state.mode == PlaybackMode.VIDEO) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -426,12 +458,12 @@ fun VideoPlayerScreen(
                         view.resizeMode = when (aspectMode) {
                             PlayerAspectMode.FIT, PlayerAspectMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             PlayerAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            PlayerAspectMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                            PlayerAspectMode.R_16_9, PlayerAspectMode.R_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            PlayerAspectMode.STRETCH, PlayerAspectMode.R_16_9, PlayerAspectMode.R_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                         }
                     },
+                    onRelease = { view -> view.player = null; view.keepScreenOn = false },
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.Center).width(viewport.width.dp).height(viewport.height.dp)
                         .graphicsLayer {
                             scaleX = videoZoom
                             scaleY = videoZoom
@@ -446,17 +478,14 @@ fun VideoPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(48.dp), tint = Color(0xFF9C9CAA))
-                    Text("Open a local video, folder queue, or network stream", style = MaterialTheme.typography.bodyMedium, color = Color(0xFFECECF1))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilterChip(selected = true, onClick = {
-                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        }, label = { Text("Pick Video") })
-                        FilterChip(selected = false, onClick = { showStreamDialog = true }, label = { Text("Stream URL") })
-                    }
+                    Text("Open a video", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                    Button(onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }) { Text("Choose file") }
+                    TextButton(onClick = onOpenLibrary) { Text("Browse media library") }
+                    TextButton(onClick = { showStreamDialog = true }) { Text("Open network stream") }
                 }
             }
 
-            if (state.isBuffering && state.hasActiveMedia) {
+            if (state.isBuffering && hasVideo) {
                 CircularProgressIndicator(
                     color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 3.dp,
@@ -495,7 +524,7 @@ fun VideoPlayerScreen(
 
             // Auto-hiding Controls Overlay
             AnimatedVisibility(
-                visible = showControls,
+                visible = showControls || !hasVideo,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -517,13 +546,13 @@ fun VideoPlayerScreen(
                             }
                             Column {
                                 Text(
-                                    state.currentTrack?.title ?: "Video Player",
+                                    if (hasVideo) state.currentTrack?.title ?: "Video player" else "Video player",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (state.hasActiveMedia) {
+                                if (hasVideo) {
                                     Text(
                                         "${state.techInfo.summary}${if (state.queue.size > 1) " · ${state.currentIndex + 1}/${state.queue.size}" else ""}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -534,39 +563,49 @@ fun VideoPlayerScreen(
                                 }
                             }
                         }
-                        Row {
-                            if (state.hasActiveMedia) {
-                                IconButton(onClick = { showInfoDialog = true }) {
-                                    Icon(Icons.Default.Info, contentDescription = "Media info", tint = Color.White)
-                                }
+                        if (isLocked) {
+                            IconButton(onClick = { isLocked = false }) {
+                                Icon(Icons.Default.Lock, contentDescription = "Unlock controls", tint = Color.White)
+                            }
+                        } else {
+                            if (hasVideo) {
                                 IconButton(onClick = { showQueueSheet = !showQueueSheet }) {
-                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue", tint = if (showQueueSheet) MaterialTheme.colorScheme.primary else Color.White)
+                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Playback queue", tint = Color.White)
                                 }
                             }
-                            IconButton(onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }) {
-                                Icon(Icons.Default.VideoLibrary, contentDescription = "Open video", tint = Color.White)
-                            }
-                            IconButton(onClick = { showStreamDialog = true }) {
-                                Icon(Icons.Default.Link, contentDescription = "Open stream URL", tint = Color.White)
-                            }
-                            IconButton(onClick = { isLocked = !isLocked }) {
-                                Icon(if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = "Lock screen", tint = if (isLocked) MaterialTheme.colorScheme.primary else Color.White)
+                            Box {
+                                IconButton(onClick = { showTopMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Player menu", tint = Color.White)
+                                }
+                                DropdownMenu(expanded = showTopMenu, onDismissRequest = { showTopMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Media library") }, onClick = { showTopMenu = false; onOpenLibrary() })
+                                    DropdownMenuItem(text = { Text("Open video file") }, onClick = {
+                                        showTopMenu = false
+                                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    })
+                                    DropdownMenuItem(text = { Text("Open network stream") }, onClick = { showTopMenu = false; showStreamDialog = true })
+                                    if (hasVideo) {
+                                        DropdownMenuItem(text = { Text("Media information") }, onClick = { showTopMenu = false; showInfoDialog = true })
+                                        DropdownMenuItem(text = { Text("Lock controls") }, onClick = { showTopMenu = false; isLocked = true })
+                                    }
+                                }
                             }
                         }
                     }
 
                     // Center Transport
-                    if (!isLocked && state.hasActiveMedia) {
+                    if (!isLocked && hasVideo) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
-                            horizontalArrangement = Arrangement.spacedBy(if (isLandscapeLayout) 24.dp else 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isLandscapeLayout) 18.dp else 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = { controller.previousTrack() }, enabled = state.queue.size > 1 || displayedPosMs > 3500L) {
                                 Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp), tint = Color.White)
                             }
-                            IconButton(onClick = { controller.stepRelative(-(state.seekIntervalSec * 1000L)) }) {
-                                Icon(Icons.Default.Replay10, contentDescription = "Back", modifier = Modifier.size(32.dp), tint = Color.White)
+                            IconButton(enabled = state.techInfo.isSeekable, onClick = { controller.stepRelative(-(state.seekIntervalSec * 1000L)) }) {
+                                if (state.seekIntervalSec == 10) Icon(Icons.Default.Replay10, contentDescription = "Back 10 seconds", modifier = Modifier.size(30.dp), tint = Color.White)
+                                else Text("−${state.seekIntervalSec}s", color = Color.White, style = MaterialTheme.typography.labelLarge)
                             }
                             Surface(
                                 shape = CircleShape,
@@ -576,14 +615,15 @@ fun VideoPlayerScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
+                                        contentDescription = if (state.isPlaying) "Pause" else "Play",
                                         modifier = Modifier.size(34.dp),
                                         tint = MaterialTheme.colorScheme.onPrimary
                                     )
                                 }
                             }
-                            IconButton(onClick = { controller.stepRelative(state.seekIntervalSec * 1000L) }) {
-                                Icon(Icons.Default.Forward10, contentDescription = "Forward", modifier = Modifier.size(32.dp), tint = Color.White)
+                            IconButton(enabled = state.techInfo.isSeekable, onClick = { controller.stepRelative(state.seekIntervalSec * 1000L) }) {
+                                if (state.seekIntervalSec == 10) Icon(Icons.Default.Forward10, contentDescription = "Forward 10 seconds", modifier = Modifier.size(30.dp), tint = Color.White)
+                                else Text("+${state.seekIntervalSec}s", color = Color.White, style = MaterialTheme.typography.labelLarge)
                             }
                             IconButton(onClick = { controller.nextTrack() }, enabled = state.queue.size > 1) {
                                 Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp), tint = Color.White)
@@ -592,7 +632,7 @@ fun VideoPlayerScreen(
                     }
 
                     // Lower Control Cluster (independently optimized density for portrait vs landscape)
-                    if (!isLocked) {
+                    if (!isLocked && hasVideo) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -656,132 +696,97 @@ fun VideoPlayerScreen(
                                 )
                             }
 
-                            // Grouped Secondary Controls
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        controller.switchMode(PlaybackMode.AUDIO_ONLY)
-                                        onSwitchToAudioPlayer()
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Audio Mode") }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val next = when (state.speed) {
-                                            1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                                Box {
+                                    TextButton(onClick = { showSpeedMenu = true }) { Text("${state.speed}×", color = Color.White) }
+                                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                                        listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f, 4f).forEach { speed ->
+                                            DropdownMenuItem(text = { Text(if (speed == state.speed) "${speed}× · Selected" else "${speed}×") },
+                                                onClick = { controller.setSpeedAndPitch(speed); showSpeedMenu = false })
                                         }
-                                        controller.setSpeedAndPitch(next)
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("${state.speed}×") }
-                                )
-                                FilterChip(
-                                    selected = state.orientationMode != PlayerOrientationMode.DEVICE,
-                                    onClick = {
-                                        val entries = PlayerOrientationMode.entries
-                                        val next = entries[(entries.indexOf(state.orientationMode) + 1) % entries.size]
-                                        controller.setOrientationMode(next)
-                                        onMessage("Orientation: ${next.label}")
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.ScreenRotation, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text(state.orientationMode.label) }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val entries = PlayerAspectMode.entries
-                                        aspectMode = entries[(entries.indexOf(aspectMode) + 1) % entries.size]
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.AspectRatio, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text(aspectMode.label) }
-                                )
-                                FilterChip(
-                                    selected = state.audioTracks.size > 1,
-                                    onClick = { showAudioTrackDialog = true },
-                                    leadingIcon = { Icon(Icons.Default.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Audio (${state.audioTracks.size})") }
-                                )
-                                FilterChip(
-                                    selected = state.subtitleCues.isNotEmpty(),
-                                    onClick = { showSubDialog = true },
-                                    leadingIcon = { Icon(Icons.Default.ClosedCaption, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Subtitles") }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { controller.frameStep(false) },
-                                    leadingIcon = { Icon(Icons.Default.ChevronLeft, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("−1f") }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { controller.frameStep(true) },
-                                    leadingIcon = { Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("+1f") }
-                                )
-                                FilterChip(
-                                    selected = state.abLoopStartMs != null,
-                                    onClick = { controller.toggleAbLoopPoint() },
-                                    leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("A–B") }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        controller.addBookmarkAtCurrentPosition()
-                                        onMessage("Bookmarked ${formatDurationShort(displayedPosMs)}")
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Mark") }
-                                )
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val tr = state.currentTrack ?: return@FilterChip
-                                        scope.launch {
-                                            val out = withContext(Dispatchers.IO) {
-                                                MediaExportManager.exportFrameSnapshot(context, tr.title, tr.uri, tr.sampleDrawableName, displayedPosMs)
-                                            }
-                                            onMessage(out.message)
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { showAspectMenu = true }) {
+                                        Icon(Icons.Default.AspectRatio, contentDescription = "Aspect ratio: ${aspectMode.label}", tint = Color.White)
+                                    }
+                                    DropdownMenu(expanded = showAspectMenu, onDismissRequest = { showAspectMenu = false }) {
+                                        PlayerAspectMode.entries.forEach { aspect ->
+                                            DropdownMenuItem(text = { Text(if (aspect == aspectMode) "${aspect.label} · Selected" else aspect.label) },
+                                                onClick = { aspectMode = aspect; videoZoom = 1f; videoPan = Offset.Zero; showAspectMenu = false })
                                         }
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Frame") }
-                                )
-                                FilterChip(
-                                    selected = state.exactSeekEnabled,
-                                    onClick = { showAdvancedDialog = true },
-                                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("Seek") }
-                                )
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = {
-                                            try {
-                                                val w = state.techInfo.width.coerceAtLeast(16)
-                                                val h = state.techInfo.height.coerceAtLeast(9)
-                                                val ratio = (w.toFloat() / h).coerceIn(0.5f, 2.3f)
-                                                activity.enterPictureInPictureMode(
-                                                    PictureInPictureParams.Builder()
-                                                        .setAspectRatio(Rational((ratio * 100).toInt(), 100))
-                                                        .build()
-                                                )
-                                            } catch (t: Throwable) {
-                                                DiagnosticLogger.warn("Playback", "pip", "PiP failed: ${t.message}")
-                                                onMessage("PiP not available in this window mode.")
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { showOrientationMenu = true }) {
+                                        Icon(Icons.Default.ScreenRotation, contentDescription = "Orientation: ${state.orientationMode.label}", tint = Color.White)
+                                    }
+                                    DropdownMenu(expanded = showOrientationMenu, onDismissRequest = { showOrientationMenu = false }) {
+                                        PlayerOrientationMode.entries.forEach { mode ->
+                                            DropdownMenuItem(text = { Text(if (mode == state.orientationMode) "${mode.label} · Selected" else mode.label) },
+                                                onClick = { controller.setOrientationMode(mode); showOrientationMenu = false })
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = { showSubDialog = true }) {
+                                    Icon(Icons.Default.ClosedCaption, contentDescription = "Subtitles", tint = if (state.subtitleCues.isNotEmpty()) MaterialTheme.colorScheme.primary else Color.White)
+                                }
+                                Box {
+                                    IconButton(onClick = { showToolsMenu = true }) {
+                                        Icon(Icons.Default.Tune, contentDescription = "Playback tools", tint = Color.White)
+                                    }
+                                    DropdownMenu(expanded = showToolsMenu, onDismissRequest = { showToolsMenu = false }) {
+                                        DropdownMenuItem(text = { Text("Play as audio") }, onClick = {
+                                            showToolsMenu = false; controller.switchMode(PlaybackMode.AUDIO_ONLY); onSwitchToAudioPlayer()
+                                        })
+                                        DropdownMenuItem(text = { Text("Audio tracks (${state.audioTracks.size})") },
+                                            onClick = { showToolsMenu = false; showAudioTrackDialog = true })
+                                        DropdownMenuItem(text = { Text("Step back ~1 frame") }, enabled = state.techInfo.isSeekable,
+                                            onClick = { showToolsMenu = false; controller.frameStep(false) })
+                                        DropdownMenuItem(text = { Text("Step forward ~1 frame") }, enabled = state.techInfo.isSeekable,
+                                            onClick = { showToolsMenu = false; controller.frameStep(true) })
+                                        DropdownMenuItem(text = { Text(when {
+                                            state.abLoopStartMs == null -> "Set loop start (A)"
+                                            state.abLoopEndMs == null -> "Set loop end (B)"
+                                            else -> "Clear A–B loop"
+                                        }) }, enabled = state.techInfo.isSeekable,
+                                            onClick = { showToolsMenu = false; controller.toggleAbLoopPoint() })
+                                        DropdownMenuItem(text = { Text("Add bookmark") }, onClick = {
+                                            showToolsMenu = false; controller.addBookmarkAtCurrentPosition()
+                                            onMessage("Bookmarked ${formatDurationShort(displayedPosMs)}")
+                                        })
+                                        state.currentTrack?.bookmarksMs?.forEach { bookmark ->
+                                            DropdownMenuItem(text = { Text("Go to ${formatDurationShort(bookmark)}") },
+                                                onClick = { showToolsMenu = false; controller.seekTo(bookmark) })
+                                        }
+                                        DropdownMenuItem(text = { Text("Save frame") }, onClick = {
+                                            showToolsMenu = false
+                                            val tr = state.currentTrack
+                                            if (tr != null) scope.launch {
+                                                val out = withContext(Dispatchers.IO) {
+                                                    MediaExportManager.exportFrameSnapshot(context, tr.title, tr.uri, tr.sampleDrawableName, displayedPosMs)
+                                                }
+                                                onMessage(out.message)
                                             }
-                                        },
-                                        leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                        label = { Text("PiP") }
-                                    )
+                                        })
+                                        DropdownMenuItem(text = { Text("Seek and playback settings") },
+                                            onClick = { showToolsMenu = false; showAdvancedDialog = true })
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                                            DropdownMenuItem(text = { Text("Picture-in-picture") }, onClick = {
+                                                showToolsMenu = false
+                                                try {
+                                                    val ratio = displayAspect.takeIf { it > 0f }?.coerceIn(0.5f, 2.3f) ?: 16f / 9f
+                                                    showControls = false
+                                                    activity.enterPictureInPictureMode(PictureInPictureParams.Builder()
+                                                        .setAspectRatio(Rational((ratio * 100).toInt(), 100)).build())
+                                                } catch (e: Exception) {
+                                                    showControls = true
+                                                    DiagnosticLogger.warn("Playback", "pip", "PiP unavailable: " + e.javaClass.simpleName)
+                                                    onMessage("Picture-in-picture is not available in this window.")
+                                                }
+                                            })
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -943,13 +948,13 @@ fun VideoPlayerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Frame-Exact Seeking", style = MaterialTheme.typography.bodyMedium)
-                            Text("Slower than keyframe seek, accurate to exact frame", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Precise seeking", style = MaterialTheme.typography.bodyMedium)
+                            Text("Requests precise positioning; actual accuracy depends on the file and decoder.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = state.exactSeekEnabled, onCheckedChange = { controller.setExactSeekEnabled(it) })
                     }
                     Text("Double-tap skip interval", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(5, 10, 15, 30).forEach { s ->
                             FilterChip(selected = state.seekIntervalSec == s, onClick = { controller.setSeekIntervalSec(s) }, label = { Text("${s}s") })
                         }
@@ -977,7 +982,7 @@ fun VideoPlayerScreen(
                     Text("Bitrate: ${if (ti.bitrateKbps > 0) "${ti.bitrateKbps} kbps" else "Variable/Unknown"}", style = MaterialTheme.typography.bodySmall)
                     Text("Seekable: ${if (ti.isSeekable) "Yes" else "No (stream restriction)"}", style = MaterialTheme.typography.bodySmall)
                     Text("Duration: ${formatDurationShort(state.durationMs)}", style = MaterialTheme.typography.bodySmall)
-                    Text("Decoder Policy: Hardware-first with automatic software fallback", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Decoder policy: hardware first; fallback depends on installed decoders.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } }

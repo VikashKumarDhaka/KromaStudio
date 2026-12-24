@@ -2,6 +2,7 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
@@ -146,13 +149,17 @@ private fun KromaStudioApp(vm: StudioViewModel) {
 
     val isFullScreenWorkspace = uiState.destination !in listOf(
         StudioDestination.HOME,
+        StudioDestination.MEDIA_LIBRARY,
         StudioDestination.PROJECTS,
         StudioDestination.SETTINGS
     )
 
+    BackHandler(enabled = !isFullScreenWorkspace && uiState.destination != StudioDestination.HOME) { vm.navigateTo(StudioDestination.HOME) }
+
     val navItems = listOf(
         Triple(StudioDestination.HOME, "Studio", Pair(Icons.Filled.Home, Icons.Outlined.Home)),
-        Triple(StudioDestination.PROJECTS, "Library", Pair(Icons.Filled.Folder, Icons.Outlined.Folder)),
+        Triple(StudioDestination.MEDIA_LIBRARY, "Media", Pair(Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary)),
+        Triple(StudioDestination.PROJECTS, "Projects", Pair(Icons.Filled.Folder, Icons.Outlined.Folder)),
         Triple(StudioDestination.SETTINGS, "Settings", Pair(Icons.Filled.Settings, Icons.Outlined.Settings))
     )
 
@@ -201,7 +208,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                                 IconButton(onClick = { vm.togglePlaybackPlayPause() }) {
                                     Icon(
                                         if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
+                                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
                                         tint = TrackAudioEmerald
                                     )
                                 }
@@ -223,20 +230,6 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                                         modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                                     )
                                 }
-                                NavigationBarItem(
-                                    selected = false,
-                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    icon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Open Photo") },
-                                    label = { Text("Photo") },
-                                    modifier = Modifier.testTag("nav_import_photo")
-                                )
-                                NavigationBarItem(
-                                    selected = false,
-                                    onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                                    icon = { Icon(Icons.Outlined.MovieCreation, contentDescription = "Open Video") },
-                                    label = { Text("Video") },
-                                    modifier = Modifier.testTag("nav_import_video")
-                                )
                             }
                         }
                     }
@@ -255,18 +248,6 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                                 label = { Text(label) }
                             )
                         }
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            icon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = "Photo") },
-                            label = { Text("Photo") }
-                        )
-                        NavigationRailItem(
-                            selected = false,
-                            onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                            icon = { Icon(Icons.Filled.MovieCreation, contentDescription = "Video") },
-                            label = { Text("Video") }
-                        )
                     }
                 }
 
@@ -274,7 +255,6 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                     when (uiState.destination) {
                         StudioDestination.HOME -> HomeScreen(
                             projects = projects,
-                            capabilities = uiState.capabilities,
                             workspaceMode = uiState.workspaceMode,
                             crashRecoveryProject = uiState.crashRecoveryProject,
                             onWorkspaceModeChange = vm::setWorkspaceMode,
@@ -365,14 +345,16 @@ private fun KromaStudioApp(vm: StudioViewModel) {
 
                         StudioDestination.VIDEO_PLAYER -> VideoPlayerScreen(
                             controller = vm.playbackController,
-                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onBack = { vm.navigateTo(StudioDestination.MEDIA_LIBRARY) },
+                            onOpenLibrary = { vm.navigateTo(StudioDestination.MEDIA_LIBRARY) },
                             onSwitchToAudioPlayer = { vm.navigateTo(StudioDestination.AUDIO_PLAYER) },
                             onMessage = vm::postMessage
                         )
 
                         StudioDestination.AUDIO_PLAYER -> AudioPlayerScreen(
                             controller = vm.playbackController,
-                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onBack = { vm.navigateTo(StudioDestination.MEDIA_LIBRARY) },
+                            onOpenLibrary = { vm.navigateTo(StudioDestination.MEDIA_LIBRARY) },
                             onSwitchToVideoPlayer = { vm.navigateTo(StudioDestination.VIDEO_PLAYER) },
                             onMessage = vm::postMessage
                         )
@@ -390,6 +372,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             onOpenVideoPlayer = { vm.navigateTo(StudioDestination.VIDEO_PLAYER) },
                             onOpenAudioPlayer = { vm.navigateTo(StudioDestination.AUDIO_PLAYER) },
                             onOpenPhotoUri = vm::importPhotoUri,
+                            showBack = false,
                             onMessage = vm::postMessage
                         )
 

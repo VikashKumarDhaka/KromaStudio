@@ -88,7 +88,8 @@ fun MediaLibraryScreen(
     onOpenAudioPlayer: () -> Unit,
     onOpenPhotoUri: (Uri) -> Unit,
     onMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showBack: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -101,7 +102,7 @@ fun MediaLibraryScreen(
     val leave: () -> Unit = {
         if (selectedFolder != null) selectedFolder = null else onBack()
     }
-    BackHandler(onBack = leave)
+    BackHandler(enabled = showBack || selectedFolder != null, onBack = leave)
     val accessPicker = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         scope.launch { MediaLibraryEngine.refreshDeviceMedia(context) }
     }
@@ -150,12 +151,12 @@ fun MediaLibraryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                IconButton(onClick = leave, modifier = Modifier.testTag("media_library_back_button")) {
+                if (showBack || selectedFolder != null) IconButton(onClick = leave, modifier = Modifier.testTag("media_library_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Column {

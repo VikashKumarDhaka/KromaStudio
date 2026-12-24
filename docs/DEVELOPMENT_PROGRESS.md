@@ -6,8 +6,8 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 |---|---|
 | 0 | Review pipeline and lint gate passed (run 51630685549). |
 | 1 | Playback seek/queue regressions and review build passed (run 51632550262); physical playback not yet verified. |
-| 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B implemented below; CI and physical verification pending. |
-| 3 | Pending: original app-wide interaction hierarchy, navigation and full playback interface. |
+| 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
+| 3 | Stage 3A candidate below; CI and visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Pending: responsive photo, print, frame and collage transforms, accurate preview/output. |
 | 5 | Pending: auditing and fixing photo/video/audio editing and exports against real output. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
@@ -28,8 +28,16 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Move sleep timer and periodic resume checkpoints to the playback runtime; sleep deadline uses monotonic elapsed time. Add three pure owner lifecycle regression tests.
 - Reference: [Background playback with MediaSessionService](https://developer.android.com/media/media3/session/background-playback).
 
+## Stage 3A — navigation, home and playback UI
+- Distinct Studio / Media / Projects / Settings destinations (actions live within screens, not navigation). Media is a root destination with mini-player; players return to the library. Remove redundant app-home technical claims, badges and crowded tile labels while retaining existing tools and sample access.
+- Clearer create actions, recent projects ahead of secondary tools, consistent list rows, revised readable type and stronger light-mode primary contrast.
+- Video controls: compact title/queue/menu header, explicit speed/aspect/orientation menus, subtitles and a single playback tools menu, direct library access, empty state and sensible transport spacing. Preserve advanced functionality including audio mode, bookmarks, frame snapshots, seek settings and PiP. PlayerView detaches on exit. Automatic orientation uses rendered aspect where known; forced 16:9/4:3 now use distinct bounded viewports and Original does not upscale small frames. Approximate frame steps and seek precision are described accurately.
+- Audio player: responsive portrait vs landscape deck/panel and scrollable deck on short screens, direct Media access, actual play-as-audio mode; document picks retain read permissions where granted.
+- Persist player favorites/bookmark metadata to the library; add three pure geometry tests.
+- No screenshot/emulator or physical-device evidence yet. Verify narrow phones, landscape, large font, talkback, system bars, video SurfaceView transforms, aspect ratios and lock/PiP; validate every editing workspace in Stages 4–6.
+
 ## Remaining checks
-- CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone; then tackle Stage 3.
+- CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.
 - On Android 24–32, 33, 34+ and physical target phone test all/partial/denied access, revoke/regrant, large/deep folders, same-name folders, deleted/inaccessible files, cold/warm external opens and mixed shares. A provider can still revoke temporary external access; durable project imports and any reauthorization UI require further review. Folder duration metadata may be unknown until playback; MediaStore supplies duration where available.
 - Android references: [Selected Photos Access](https://developer.android.com/about/versions/14/changes/partial-photo-video-access), [shared media](https://developer.android.com/training/data-storage/shared/media), [storage access framework](https://developer.android.com/training/data-storage/shared/documents-files).
 

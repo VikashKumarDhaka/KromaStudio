@@ -195,8 +195,9 @@ class UnifiedPlaybackController(context: Context) {
                     _state.update {
                         it.copy(
                             techInfo = it.techInfo.copy(
-                                width = videoSize.width,
-                                height = videoSize.height
+                                displayWidth = videoSize.width,
+                                displayHeight = videoSize.height,
+                                displayAspectRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                             )
                         )
                     }
@@ -501,6 +502,7 @@ class UnifiedPlaybackController(context: Context) {
         _state.update { st ->
             st.copy(queue = st.queue.map { if (it.id == trackId) it.copy(isFavorite = !it.isFavorite) else it })
         }
+        _state.value.queue.firstOrNull { it.id == trackId }?.let { MediaLibraryEngine.updatePlaybackMetadata(appContext, it) }
     }
 
     fun addBookmarkAtCurrentPosition() {
@@ -511,6 +513,7 @@ class UnifiedPlaybackController(context: Context) {
                 if (it.id == cur.id) it.copy(bookmarksMs = (it.bookmarksMs + pos).distinct().sorted()) else it
             })
         }
+        _state.value.currentTrack?.let { MediaLibraryEngine.updatePlaybackMetadata(appContext, it) }
     }
 
     fun selectAudioTrack(option: AudioTrackOption) {

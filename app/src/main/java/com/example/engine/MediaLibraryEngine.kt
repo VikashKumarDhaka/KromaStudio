@@ -429,6 +429,25 @@ object MediaLibraryEngine {
         schedulePersist(context)
     }
 
+    fun updatePlaybackMetadata(context: Context, track: MediaTrackItem) {
+        ensureLoaded(context)
+        _state.update { st ->
+            val existing = st.items.firstOrNull { it.uri == track.uri }
+            val archived = st.hiddenDeviceItems.firstOrNull { it.uri == track.uri }
+            if (existing == null && archived != null) {
+                st.copy(hiddenDeviceItems = st.hiddenDeviceItems.map {
+                    if (it.uri == track.uri) it.copy(isFavorite = track.isFavorite, bookmarksMs = track.bookmarksMs) else it
+                })
+            } else {
+                val next = if (existing == null) listOf(track) + st.items else st.items.map {
+                    if (it.uri == track.uri) it.copy(isFavorite = track.isFavorite, bookmarksMs = track.bookmarksMs) else it
+                }
+                st.copy(items = next)
+            }
+        }
+        schedulePersist(context)
+    }
+
     fun toggleFavorite(context: Context, uri: String) {
         _state.update { st ->
             st.copy(items = st.items.map { if (it.uri == uri) it.copy(isFavorite = !it.isFavorite) else it })
