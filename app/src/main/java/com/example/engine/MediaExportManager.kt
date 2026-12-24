@@ -31,6 +31,8 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.example.model.AudioExtractionJob
+import com.example.model.AudioExportFormat
 import com.example.model.ExportConfig
 import com.example.model.PhotoEditState
 import com.example.model.PhotoFormat
@@ -230,7 +232,10 @@ object MediaExportManager {
         }
 
         if (config.exportAudioOnly) {
-            return extractAudioTrack(context, projectTitle, firstClip.sourceUri, onProgress)
+            if (videoState.clips.size != 1 || videoState.overlayClips.isNotEmpty() || videoState.audioTracks.isNotEmpty() || firstClip.isMuted || firstClip.volume != 1f || videoState.masterVolume != 1f || firstClip.speed != 1f || firstClip.isReversed || firstClip.isFreezeFrame) {
+                return ExportOutcome(false, message = "M4A stream copy supports a single trimmed, unmodified audio track. Timeline audio mixing is not yet supported; use the Audio Extractor for individual sources.")
+            }
+            return extractAudioInternal(context, projectTitle, firstClip.sourceUri, firstClip.trimStartMs, firstClip.trimEndMs, onProgress)
         }
 
         // Real video file URI uses Media3 Transformer with GPU effects
@@ -434,63 +439,22 @@ object MediaExportManager {
         projectTitle: String,
         sourceUri: String,
         onProgress: (Float) -> Unit
-    ): ExportOutcome = withContext(Dispatchers.IO) {
-        if (!sourceUri.startsWith("content://")) {
-            return@withContext ExportOutcome(false, message = "Import a device video file first to extract its audio track.")
-        }
-        val extractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
-        try {
-            extractor.setDataSource(context, Uri.parse(sourceUri), null)
-            var audioTrackIndex = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioTrackIndex = i
-                    format = f
-                    break
-                }
-            }
-            if (audioTrackIndex < 0 || format == null) {
-                return@withContext ExportOutcome(false, message = "Source video has no audio track.")
-            }
-            val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "kroma_audio" }
-            val outFile = File(exportsDir(context), "${safeName}_${System.currentTimeMillis()}.m4a")
-            extractor.selectTrack(audioTrackIndex)
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val muxTrack = muxer.addTrack(format)
-            muxer.start()
+    ): ExportOutcome = extractAudioInternal(context, projectTitle, sourceUri, 0L, 0L, onProgress)
 
-            val bufferSize = max(65536, if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 65536)
-            val buffer = ByteBuffer.allocate(bufferSize)
-            val info = android.media.MediaCodec.BufferInfo()
-            onProgress(0.3f)
-            while (true) {
-                info.size = extractor.readSampleData(buffer, 0)
-                if (info.size < 0) break
-                info.presentationTimeUs = extractor.sampleTime
-                info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                info.offset = 0
-                muxer.writeSampleData(muxTrack, buffer, info)
-                extractor.advance()
-            }
-            muxer.stop()
+    private suspend fun extractAudioInternal(
+        context: Context, projectTitle: String, sourceUri: String,
+        startMs: Long, endMs: Long, onProgress: (Float) -> Unit
+    ): ExportOutcome {
+        val job = AudioExtractionEngine.extractAudio(context, AudioExtractionJob(
+            id = java.util.UUID.randomUUID().toString(),
+            sourceUri = sourceUri, sourceTitle = projectTitle,
+            format = AudioExportFormat.M4A_COPY, trimStartMs = startMs, trimEndMs = endMs
+        )) { progress, _ -> onProgress(progress) }
+        val file = job.outputPath?.let(::File)
+        return if (file != null && file.length() > 0L) {
             onProgress(1f)
-            ExportOutcome(
-                success = true,
-                outputFile = outFile,
-                mimeType = "audio/mp4",
-                sizeBytes = outFile.length(),
-                message = "Extracted audio track (${outFile.length() / 1024} KB .m4a)."
-            )
-        } catch (t: Throwable) {
-            ExportOutcome(false, message = "Audio extraction failed: ${t.localizedMessage ?: "Unsupported codec"}")
-        } finally {
-            try { extractor.release() } catch (_: Throwable) {}
-            try { muxer?.release() } catch (_: Throwable) {}
-        }
+            ExportOutcome(true, file, null, "audio/mp4", file.length(), job.status)
+        } else ExportOutcome(false, message = job.status)
     }
 
     fun exportSrt(context: Context, projectTitle: String, cues: List<SubtitleCue>): ExportOutcome {

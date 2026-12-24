@@ -8,8 +8,8 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 1 | Playback seek/queue regressions and review build passed (run 51632550262); physical playback not yet verified. |
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
-| 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B collage/passport candidate; CI and physical-device validation pending. |
-| 5 | Pending: auditing and fixing photo/video/audio editing and exports against real output. |
+| 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
+| 5 | Stage 5A audio conversion candidate, CI pending. Further photo/video timeline/effects and export correctness work remains. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
@@ -50,6 +50,14 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Passport photo uses live framing and cached color processing; defer sheet/quality-check work rather than repeatedly recompressing during touch input. Add explicit numeric size fields and units, exact requested output geometry within supported pixel limits, and fail clearly for an oversize sheet or invalid output.
 - Build exports from current state rather than stale preview. Correct ID-photo print-sheet configuration, write JPEG resolution metadata, enforce the actual final JPEG size cap including metadata, and report failures. Preserve originals.
 - Add collage scaling and passport physical dimension regression tests. Real device smoothness, biometric suitability and printer-driver results still require acceptance testing; no automatic passport compliance guarantee.
+
+## Stage 5A — actual audio export correctness
+- Use one extraction path for both direct M4A export and the editor's single trimmed AAC track; refuse unsupported mixed/altered timeline export rather than silently exporting only the first clip. Further timeline composition/export is required.
+- Open audio and video documents by media MIME with durable grants where available, display provider names, preserve unknown durations, disable changes while a batch is running, and report completed count accurately.
+- AAC packet stream copy only; reject unsupported compressed audio with a clear WAV alternative, skip pre-trim packets, rebase timestamps, guard partial/encrypted/empty streams and clean up failed/cancelled outputs.
+- WAV decoding reads actual decoder PCM format, slices decoded buffers at frame boundaries, supports PCM16 and float-to-PCM16, rejects unsupported/changing formats, bounds RIFF size, checks cancellation and stalled decoders. Peak normalization now measures the actual trimmed signal; gain and sample-level fades run in a bounded-memory second pass, preserving channel alignment. Silence remains silence; gain above unity may clip.
+- Four pure regression tests cover unknown duration, sub-buffer trim, normalization/clipping and fade endpoints. Real AAC/MP3/FLAC/Opus and multichannel fixtures on physical devices remain necessary; WAV is 16-bit and does not promise universal codec support.
+- References: [MediaExtractor](https://developer.android.com/reference/android/media/MediaExtractor), [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec).
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

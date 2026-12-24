@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.provider.OpenableColumns
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -85,32 +87,38 @@ fun AudioExtractorScreen(
     var fadeOutMs by remember { mutableFloatStateOf(0f) }
     var jobs by remember { mutableStateOf<List<AudioExtractionJob>>(emptyList()) }
     var isRunning by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
 
-    val multiVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(8)) { uris ->
+    val multiVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
+            isImporting = true
             scope.launch {
+              try {
                 val added = withContext(Dispatchers.IO) {
-                    uris.map { uri ->
+                    uris.distinct().map { uri ->
+                        try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+                        val title = try { context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } } catch (_: Exception) { null }
                         val r = MediaMetadataRetriever()
                         val dur = try {
                             r.setDataSource(context, uri)
-                            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L
+                            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                         } catch (_: Throwable) {
-                            10_000L
+                            0L
                         } finally {
                             try { r.release() } catch (_: Throwable) {}
                         }
                         AudioExtractionJob(
                             id = "job_${UUID.randomUUID().toString().take(6)}",
                             sourceUri = uri.toString(),
-                            sourceTitle = uri.lastPathSegment?.substringAfterLast("/") ?: "Video",
+                            sourceTitle = title ?: uri.lastPathSegment?.substringAfterLast("/") ?: "Media",
                             format = format,
                             trimStartMs = 0L,
                             trimEndMs = dur
                         )
                     }
                 }
-                jobs = jobs + added
+                jobs = (jobs + added).distinctBy { it.sourceUri }
+              } finally { isImporting = false }
             }
         }
     }
@@ -133,17 +141,18 @@ fun AudioExtractorScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Column {
-                    Text("Video → Audio Extractor", style = MaterialTheme.typography.titleMedium)
-                    Text("Batch stream-copy M4A or lossless PCM WAV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Audio Extractor", style = MaterialTheme.typography.titleMedium)
+                    Text("Convert video and audio files", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             OutlinedButton(
-                onClick = { multiVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                onClick = { multiVideoPicker.launch(arrayOf("video/*", "audio/*")) },
+                enabled = !isRunning && !isImporting,
                 modifier = Modifier.padding(end = 6.dp).testTag("extractor_pick_videos_button")
             ) {
                 Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Add Videos")
+                Text("Add files")
             }
         }
 
@@ -157,16 +166,18 @@ fun AudioExtractorScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AudioExportFormat.entries.forEach { f ->
                     FilterChip(
+                        enabled = !isRunning && !isImporting,
                         selected = format == f,
                         onClick = {
                             format = f
                             jobs = jobs.map { if (it.outputPath == null) it.copy(format = f) else it }
                         },
-                        label = { Text(f.label) }
+                        label = { Text(if (f == AudioExportFormat.M4A_COPY) "M4A · AAC" else "WAV · PCM") }
                     )
                 }
             }
-            if (format == AudioExportFormat.WAV_PCM) {
+            Text(if (format == AudioExportFormat.M4A_COPY) "Copies AAC packets without re-encoding. Choose WAV for other decodable audio formats." else "Decodes to 16-bit PCM. Peak normalization is applied before gain and fades.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (format == AudioExportFormat.WAV_PCM && !isRunning) {
                 StudioSlider("Gain", volumeGain, 0.25f..2.5f, defaultValue = 1f, formatValue = { "%.2f×".format(it) }, accentColor = TrackAudioEmerald) { volumeGain = it }
                 StudioSlider("Fade In", fadeInMs, 0f..5000f, defaultValue = 0f, formatValue = { "%.0f ms".format(it) }, accentColor = TrackAudioEmerald) { fadeInMs = it }
                 StudioSlider("Fade Out", fadeOutMs, 0f..5000f, defaultValue = 0f, formatValue = { "%.0f ms".format(it) }, accentColor = TrackAudioEmerald) { fadeOutMs = it }
@@ -191,8 +202,8 @@ fun AudioExtractorScreen(
                     ) {
                         Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(40.dp), tint = TrackAudioEmerald)
-                            Text("Add one or more videos to extract audio tracks", style = MaterialTheme.typography.titleSmall)
-                            Text("Lossless M4A stream-copy preserves original quality in seconds; WAV PCM supports gain, fade & normalization.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Add videos or audio files", style = MaterialTheme.typography.titleSmall)
+                            Text("Choose a format and convert the selected files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -210,7 +221,7 @@ fun AudioExtractorScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(job.sourceTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${job.format.extension.uppercase()} · Est. ~${estKb} KB · ${job.status}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${job.format.extension.uppercase()} · ${if(job.outputPath != null) "${job.outputSizeBytes / 1024} KB" else if(job.trimEndMs > job.trimStartMs) "Est. ~${estKb} KB" else "Unknown duration"} · ${job.status}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (job.outputPath != null) {
                                 Row {
@@ -244,10 +255,11 @@ fun AudioExtractorScreen(
 
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Button(
-                enabled = jobs.any { it.outputPath == null } && !isRunning,
+                enabled = jobs.any { it.outputPath == null } && !isRunning && !isImporting,
                 onClick = {
                     isRunning = true
                     scope.launch {
+                      try {
                         val updatedList = jobs.toMutableList()
                         for (i in updatedList.indices) {
                             val j = updatedList[i]
@@ -260,8 +272,9 @@ fun AudioExtractorScreen(
                             updatedList[i] = done
                             jobs = updatedList.toList()
                         }
-                        isRunning = false
-                        onMessage("Batch audio extraction finished.")
+                        val complete = updatedList.count { it.outputPath != null }
+                        onMessage("$complete of ${updatedList.size} audio files ready.")
+                      } finally { isRunning = false }
                     }
                 },
                 modifier = Modifier
