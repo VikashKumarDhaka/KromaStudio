@@ -160,4 +160,28 @@ class StudioV3Test {
         assertEquals("Alpha", MediaLibraryEngine.sortItems(items, MediaLibrarySort.DURATION).first().title)
         assertEquals("Charlie", MediaLibraryEngine.sortItems(items, MediaLibrarySort.SIZE).first().title)
     }
+
+    @Test
+    fun intentRouter_resolvesClipDataWildcardsAndMixedFiles() {
+        val video = Uri.parse("content://test/a.mp4")
+        val audio = Uri.parse("content://test/b.mp3")
+        val photo = Uri.parse("content://test/c.jpg")
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            clipData = android.content.ClipData.newRawUri("media", video).apply {
+                addItem(android.content.ClipData.Item(audio))
+                addItem(android.content.ClipData.Item(video))
+                addItem(android.content.ClipData.Item(photo))
+            }
+        }
+        val route = IntentRouter.parse(intent) { null } as IncomingMediaRoute.OpenMixed
+        assertEquals(listOf(video), route.videos)
+        assertEquals(listOf(audio), route.audio)
+        assertEquals(listOf(photo), route.photos)
+        val mislabeled = Intent(Intent.ACTION_VIEW).apply { setDataAndType(audio, "video/*") }
+        assertTrue(IntentRouter.parse(mislabeled) { "audio/mpeg" } is IncomingMediaRoute.OpenAudio)
+        assertEquals(null, IntentRouter.parse(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse("https://example.com/a.mp4"), "video/mp4")
+        }) { null })
+    }
 }

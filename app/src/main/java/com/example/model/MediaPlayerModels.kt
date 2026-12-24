@@ -80,7 +80,9 @@ data class MediaTrackItem(
     val dateAddedMs: Long = 0L,
     val mimeType: String = "",
     val bookmarksMs: List<Long> = emptyList(),
-    val sampleDrawableName: String? = null
+    val sampleDrawableName: String? = null,
+    /** Stable discovery source: folder tree URI, device collection key, or empty for imported items. */
+    val librarySource: String = ""
 )
 
 data class LyricLine(

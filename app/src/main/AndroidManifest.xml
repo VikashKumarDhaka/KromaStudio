@@ -4,6 +4,12 @@
 
     <!-- Optional runtime permission for voiceover recording & speech-to-text captions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optional media library access; folder and single-file access also work without it. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- Install-time permissions for optional HTTP/HLS/DASH streaming and background audio playback -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />

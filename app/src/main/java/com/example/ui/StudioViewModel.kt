@@ -364,62 +364,88 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun handleIncomingIntent(intent: android.content.Intent?) {
-        val app = getApplication<Application>()
-        val route = com.example.engine.IntentRouter.parse(intent) { uri ->
-            runCatching { app.contentResolver.getType(uri) }.getOrNull()
-        } ?: return
+    private var incomingIntentJob: Job? = null
 
-        com.example.engine.DiagnosticLogger.info("Intent", "route", "Routed external intent: ${route.javaClass.simpleName}")
-        when (route) {
-            is com.example.engine.IncomingMediaRoute.OpenPhoto -> importPhotoUri(route.uri)
-            is com.example.engine.IncomingMediaRoute.OpenVideo -> {
-                if (route.forEdit) {
-                    importVideoUri(route.uri)
-                } else {
+    fun handleIncomingIntent(intent: android.content.Intent?) {
+        if (intent == null || intent.action !in setOf(android.content.Intent.ACTION_VIEW, android.content.Intent.ACTION_EDIT,
+                android.content.Intent.ACTION_SEND, android.content.Intent.ACTION_SEND_MULTIPLE)) return
+        incomingIntentJob?.cancel()
+        incomingIntentJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val route = withContext(Dispatchers.IO) {
+                com.example.engine.IntentRouter.parse(intent) { uri -> app.contentResolver.getType(uri) }
+            }
+            if (route == null) {
+                postMessage("This shared file type or link is not supported.")
+                return@launch
+            }
+            com.example.engine.DiagnosticLogger.info("Intent", "route", "Routed external intent: " + route.javaClass.simpleName)
+            suspend fun makeItem(uri: Uri, kind: String): com.example.model.MediaTrackItem? = withContext(Dispatchers.IO) {
+                try {
+                    if (uri.scheme == "file") {
+                        // Legacy file URLs must refer to public primary shared storage, not private app paths.
+                        val path = File(uri.path ?: return@withContext null).canonicalFile
+                        val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+                        if (!path.path.startsWith(root.path + File.separator) ||
+                            path.path.startsWith(File(root, "Android").path + File.separator)) return@withContext null
+                    }
+                    app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { } ?: return@withContext null
+                    if (uri.scheme == "content" &&
+                        (intent.flags and android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0)) {
+                        runCatching {
+                            app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
+                    val name = runCatching {
+                        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast("/") ?: "Shared media"
+                    val mime = com.example.engine.IntentRouter.resolveMime(uri, intent.type) { app.contentResolver.getType(it) }
                     val item = com.example.model.MediaTrackItem(
-                        id = "ext_${UUID.randomUUID().toString().take(6)}",
-                        title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Video",
-                        artist = "External",
-                        uri = route.uri.toString(),
-                        isVideo = true,
-                        folderLabel = "External"
+                        id = uri.toString(), title = name.substringBeforeLast('.'), artist = "Shared",
+                        uri = uri.toString(), isVideo = kind == "video", folderLabel = "External",
+                        mimeType = mime.takeIf { it.startsWith("$kind/") } ?: "$kind/*"
                     )
                     com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
-                    playbackController.playTrack(item, com.example.model.PlaybackMode.VIDEO, replaceQueue = true)
-                    navigateTo(StudioDestination.VIDEO_PLAYER)
+                    com.example.engine.MediaLibraryEngine.state.value.items.firstOrNull { it.uri == item.uri } ?: item
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.example.engine.DiagnosticLogger.warn("Intent", "readMedia", "Shared media unavailable: " + e.javaClass.simpleName)
+                    null
                 }
             }
-            is com.example.engine.IncomingMediaRoute.OpenAudio -> {
-                val item = com.example.model.MediaTrackItem(
-                    id = "ext_${UUID.randomUUID().toString().take(6)}",
-                    title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Audio",
-                    artist = "External",
-                    uri = route.uri.toString(),
-                    isVideo = false,
-                    folderLabel = "External"
-                )
-                com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
-                playbackController.playTrack(item, com.example.model.PlaybackMode.AUDIO_ONLY, replaceQueue = true)
-                navigateTo(StudioDestination.AUDIO_PLAYER)
+            suspend fun queue(uris: List<Uri>, kind: String): List<com.example.model.MediaTrackItem> {
+                val items = uris.mapNotNull { makeItem(it, kind) }
+                if (items.size < uris.size) postMessage("${uris.size - items.size} shared file(s) could not be opened. Check file access.")
+                return items
             }
-            is com.example.engine.IncomingMediaRoute.OpenMultipleVideos -> {
-                val queue = route.uris.mapIndexed { i, u ->
-                    com.example.model.MediaTrackItem("extv_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Video ${i + 1}", "Shared", u.toString(), isVideo = true, folderLabel = "Shared")
+            fun play(items: List<com.example.model.MediaTrackItem>, video: Boolean) {
+                if (items.isEmpty()) return
+                val mode = if (video) com.example.model.PlaybackMode.VIDEO else com.example.model.PlaybackMode.AUDIO_ONLY
+                playbackController.setQueueAndPlay(items, 0, mode)
+                navigateTo(if (video) StudioDestination.VIDEO_PLAYER else StudioDestination.AUDIO_PLAYER)
+            }
+            when (route) {
+                is com.example.engine.IncomingMediaRoute.OpenPhoto -> {
+                    if (queue(listOf(route.uri), "image").isNotEmpty()) importPhotoUri(route.uri)
                 }
-                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.VIDEO)
-                navigateTo(StudioDestination.VIDEO_PLAYER)
-            }
-            is com.example.engine.IncomingMediaRoute.OpenMultipleAudio -> {
-                val queue = route.uris.mapIndexed { i, u ->
-                    com.example.model.MediaTrackItem("exta_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Track ${i + 1}", "Shared", u.toString(), isVideo = false, folderLabel = "Shared")
+                is com.example.engine.IncomingMediaRoute.OpenVideo -> {
+                    val items = queue(listOf(route.uri), "video")
+                    if (items.isNotEmpty()) {
+                        if (route.forEdit) importVideoUri(route.uri) else play(items, true)
+                    }
                 }
-                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.AUDIO_ONLY)
-                navigateTo(StudioDestination.AUDIO_PLAYER)
-            }
-            is com.example.engine.IncomingMediaRoute.OpenMultiplePhotos -> {
-                importPhotoUri(route.uris.first())
-                postMessage("Opened first of ${route.uris.size} shared photos (use Collage for multi-photo layouts).")
+                is com.example.engine.IncomingMediaRoute.OpenAudio -> play(queue(listOf(route.uri), "audio"), false)
+                is com.example.engine.IncomingMediaRoute.OpenMultipleVideos -> play(queue(route.uris, "video"), true)
+                is com.example.engine.IncomingMediaRoute.OpenMultipleAudio -> play(queue(route.uris, "audio"), false)
+                is com.example.engine.IncomingMediaRoute.OpenMultiplePhotos -> {
+                    if (queue(route.uris, "image").isNotEmpty()) navigateTo(StudioDestination.MEDIA_LIBRARY)
+                }
+                is com.example.engine.IncomingMediaRoute.OpenMixed -> {
+                    val count = queue(route.videos, "video").size + queue(route.audio, "audio").size + queue(route.photos, "image").size
+                    if (count > 0) navigateTo(StudioDestination.MEDIA_LIBRARY)
+                }
             }
         }
     }
