@@ -7,8 +7,8 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 0 | Review pipeline and lint gate passed (run 51630685549). |
 | 1 | Playback seek/queue regressions and review build passed (run 51632550262); physical playback not yet verified. |
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
-| 3 | Stage 3A candidate below; CI and visual/device evidence pending. Workspace-by-workspace refinement remains. |
-| 4 | Pending: responsive photo, print, frame and collage transforms, accurate preview/output. |
+| 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
+| 4 | Stage 4A candidate: photo/print/viewport changes below, CI pending. Dedicated collage and passport preview optimization still pending. |
 | 5 | Pending: auditing and fixing photo/video/audio editing and exports against real output. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
@@ -35,6 +35,15 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Audio player: responsive portrait vs landscape deck/panel and scrollable deck on short screens, direct Media access, actual play-as-audio mode; document picks retain read permissions where granted.
 - Persist player favorites/bookmark metadata to the library; add three pure geometry tests.
 - No screenshot/emulator or physical-device evidence yet. Verify narrow phones, landscape, large font, talkback, system bars, video SurfaceView transforms, aspect ratios and lock/PiP; validate every editing workspace in Stages 4–6.
+
+## Stage 4A — real-time viewport and physical print geometry
+- Photo gesture hit area stays untransformed for viewing zoom; retouch and split comparison operate in the bounds of the actual fitted image instead of the whole letterboxed viewport. Double-tap zoom and explicit Before/After avoid touch-to-compare fighting pinch gestures. Draw cancellation clears temporary strokes.
+- Shared viewport uses direct layer transforms rather than starting four spring animations for every touch move. Slow rotation accumulates and only snaps on release.
+- Photo preview serializes CPU work, discards unclaimed bitmaps and stale project results, cancels previous project loads and clears stale images; rendering failures are logged.
+- Print screen uses a live native canvas and the same geometry/drawing path as exported output, rather than allocating and regenerating preview bitmaps with a delay on every move. Pinch/pan/rotate use physical photo-opening dimensions, not paper dimensions. Sheet zoom remains independent and resets on mode/source changes.
+- Reject oversize frames instead of silently shrinking them. Improve PPI estimates for fit/fill/stretch based on actual embedded bitmap and print dimensions; borderless ignores mat. Preserve independent stretch axes under transforms. Preview-only alignment/safe guides no longer print; tiled poster framing controls explicitly disabled because that workflow currently uses source tiles.
+- Add three pure print geometry regression tests plus a fitted-image pan bound test.
+- Follow-up: optimize collage/ID preview rendering and cell editing, inspect print high-resolution re-decode and native page selection/cancellation, audit poster tiling output and image EXIF transforms.
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

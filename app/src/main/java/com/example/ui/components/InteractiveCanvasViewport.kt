@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,7 +24,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,7 +62,8 @@ object ViewportMath {
         viewportHeight: Float,
         minScale: Float = 1f,
         maxScale: Float = 8f,
-        allowRotation: Boolean = true
+        allowRotation: Boolean = true,
+        contentAspect: Float = 0f
     ): ViewportTransform {
         val nextScale = (current.scale * zoomChange).coerceIn(minScale, maxScale)
         val factor = if (current.scale > 0.001f) nextScale / current.scale else 1f
@@ -77,9 +74,11 @@ object ViewportMath {
         val rawPanX = (current.panX - deltaFromCenter.x) * factor + deltaFromCenter.x + panChange.x
         val rawPanY = (current.panY - deltaFromCenter.y) * factor + deltaFromCenter.y + panChange.y
 
-        val clamped = clampPan(rawPanX, rawPanY, nextScale, viewportWidth, viewportHeight)
+        val fittedWidth = if (contentAspect > 0f) minOf(viewportWidth, viewportHeight * contentAspect) else viewportWidth
+        val fittedHeight = if (contentAspect > 0f) minOf(viewportHeight, viewportWidth / contentAspect) else viewportHeight
+        val clamped = clampPan(rawPanX, rawPanY, nextScale, viewportWidth, viewportHeight, fittedWidth, fittedHeight)
         val nextRot = if (allowRotation) {
-            snapAngleIfClose((current.rotationDeg + rotationChange) % 360f)
+            ((current.rotationDeg + rotationChange + 180f) % 360f + 360f) % 360f - 180f
         } else {
             current.rotationDeg
         }
@@ -91,10 +90,12 @@ object ViewportMath {
         panY: Float,
         scale: Float,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        contentWidth: Float = viewportWidth,
+        contentHeight: Float = viewportHeight
     ): Offset {
         if (scale <= 1.01f) return Offset.Zero
-        val maxX = ((viewportWidth * (scale - 1f)) * 0.55f).coerceAtLeast(0f)
+        val maxX = ((contentWidth * scale - viewportWidth) * 0.5f).coerceAtLeast(0f)
         val maxY = ((viewportHeight * (scale - 1f)) * 0.55f).coerceAtLeast(0f)
         return Offset(panX.coerceIn(-maxX, maxX), panY.coerceIn(-maxY, maxY))
     }
@@ -127,32 +128,6 @@ fun InteractiveCanvasViewport(
     content: @Composable BoxScope.(ViewportTransform) -> Unit
 ) {
     var transform by remember(resetKey) { mutableStateOf(ViewportTransform()) }
-    var animateSnap by remember { mutableStateOf(false) }
-
-    val renderScale by animateFloatAsState(
-        targetValue = transform.scale,
-        animationSpec = if (animateSnap) spring(stiffness = Spring.StiffnessMediumLow) else spring(stiffness = Spring.StiffnessHigh),
-        label = "viewportScale"
-    )
-    val renderPanX by animateFloatAsState(
-        targetValue = transform.panX,
-        animationSpec = if (animateSnap) spring(stiffness = Spring.StiffnessMediumLow) else spring(stiffness = Spring.StiffnessHigh),
-        label = "viewportPanX"
-    )
-    val renderPanY by animateFloatAsState(
-        targetValue = transform.panY,
-        animationSpec = if (animateSnap) spring(stiffness = Spring.StiffnessMediumLow) else spring(stiffness = Spring.StiffnessHigh),
-        label = "viewportPanY"
-    )
-    val renderRot by animateFloatAsState(
-        targetValue = transform.rotationDeg,
-        animationSpec = if (animateSnap) spring(stiffness = Spring.StiffnessMediumLow) else spring(stiffness = Spring.StiffnessHigh),
-        label = "viewportRot"
-    )
-
-    // Keep state usable even when gestures are externally toggled off
-    var lastTapReset by remember { mutableFloatStateOf(0f) }
-
     Box(
         modifier = modifier
             .clipToBounds()
@@ -162,7 +137,6 @@ fun InteractiveCanvasViewport(
                         .pointerInput(allowRotation, minScale, maxScale) {
                             detectTapGestures(
                                 onDoubleTap = { tapOffset ->
-                                    animateSnap = true
                                     transform = if (transform.scale > 1.25f) {
                                         ViewportTransform()
                                     } else {
@@ -179,18 +153,19 @@ fun InteractiveCanvasViewport(
                                             allowRotation = false
                                         )
                                     }
-                                    lastTapReset += 1f
                                 }
                             )
                         }
                         .pointerInput(allowRotation, minScale, maxScale) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
-                                animateSnap = false
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val pressed = event.changes.filter { it.pressed }
-                                    if (pressed.isEmpty()) break
+                                    if (pressed.isEmpty()) {
+                                        if (allowRotation) transform = transform.copy(rotationDeg = ViewportMath.snapAngleIfClose(transform.rotationDeg))
+                                        break
+                                    }
 
                                     val shouldPan = pressed.size >= 2 || transform.scale > 1.03f
                                     if (shouldPan) {
@@ -227,11 +202,11 @@ fun InteractiveCanvasViewport(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = renderScale
-                    scaleY = renderScale
-                    translationX = renderPanX
-                    translationY = renderPanY
-                    rotationZ = renderRot
+                    scaleX = transform.scale
+                    scaleY = transform.scale
+                    translationX = transform.panX
+                    translationY = transform.panY
+                    rotationZ = transform.rotationDeg
                 },
             contentAlignment = contentAlignment
         ) {
@@ -246,7 +221,6 @@ fun InteractiveCanvasViewport(
                     .align(Alignment.BottomEnd)
                     .padding(10.dp)
                     .clickable {
-                        animateSnap = true
                         transform = ViewportTransform()
                     }
             ) {

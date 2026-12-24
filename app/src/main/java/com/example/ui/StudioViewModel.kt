@@ -63,6 +63,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -157,6 +161,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var photoHistory = HistoryManager(PhotoEditState())
     private var videoHistory = HistoryManager(VideoProjectState())
     private var photoRenderJob: Job? = null
+    private var photoLoadJob: Job? = null
+    private val photoRenderMutex = Mutex()
     private var autosaveJob: Job? = null
     private var voiceRecorder: MediaRecorder? = null
     private var voiceFile: File? = null
@@ -524,6 +530,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openProject(project: StudioProject) {
+        photoRenderJob?.cancel()
+        photoLoadJob?.cancel()
         val app = getApplication<Application>()
         if (project.kind == ProjectKind.PHOTO) {
             val state = repository.decodePhotoState(project.stateJson) ?: PhotoEditState()
@@ -533,6 +541,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     destination = StudioDestination.PHOTO_EDITOR,
                     activeProject = project,
                     photoState = state,
+                    photoOriginalBitmap = null,
+                    photoRenderedBitmap = null,
                     photoCanUndo = false,
                     photoCanRedo = false,
                     photoHistoryLabel = "Opened",
@@ -541,16 +551,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isRenderingPhoto = true
                 )
             }
-            viewModelScope.launch {
+            photoLoadJob = viewModelScope.launch {
                 val bmp = withContext(Dispatchers.IO) {
                     MediaExportManager.loadWorkingBitmap(app, project.sourceUri, project.sampleDrawableName, 1080)
                 }
+                if (_uiState.value.activeProject?.id != project.id) { bmp?.recycle(); return@launch }
                 if (bmp == null) {
                     _uiState.update { it.copy(isRenderingPhoto = false, statusMessage = "Could not load photo source.") }
                     return@launch
                 }
                 _uiState.update { it.copy(photoOriginalBitmap = bmp) }
-                triggerPhotoRender(bmp, state)
+                triggerPhotoRender(bmp, _uiState.value.photoState)
             }
         } else {
             val vState = repository.decodeVideoState(project.stateJson) ?: VideoProjectState()
@@ -648,20 +659,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun triggerPhotoRender(original: Bitmap, state: PhotoEditState) {
         photoRenderJob?.cancel()
+        val projectId = _uiState.value.activeProject?.id
         photoRenderJob = viewModelScope.launch {
             _uiState.update { it.copy(isRenderingPhoto = true) }
-            delay(18) // micro debounce for smooth slider dragging
-            val result = withContext(Dispatchers.Default) {
-                val bmp = PhotoRenderEngine.render(original, state, applyOverlays = true, isExport = false)
-                val hist = PhotoRenderEngine.computeHistogram(bmp)
-                bmp to hist
-            }
-            _uiState.update {
-                it.copy(
-                    photoRenderedBitmap = result.first,
-                    photoHistogram = result.second,
-                    isRenderingPhoto = false
-                )
+            var unclaimed: Bitmap? = null
+            try {
+                delay(18)
+                val result = withContext(Dispatchers.Default) {
+                    photoRenderMutex.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val bmp = PhotoRenderEngine.render(original, state, applyOverlays = true, isExport = false)
+                        unclaimed = bmp
+                        currentCoroutineContext().ensureActive()
+                        bmp to PhotoRenderEngine.computeHistogram(bmp)
+                    }
+                }
+                val current = _uiState.value
+                if (current.activeProject?.id == projectId && current.photoOriginalBitmap === original && current.photoState == state) {
+                    _uiState.update { it.copy(photoRenderedBitmap = result.first, photoHistogram = result.second, isRenderingPhoto = false) }
+                    unclaimed = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_uiState.value.activeProject?.id == projectId) {
+                    _uiState.update { it.copy(isRenderingPhoto = false, statusMessage = "Photo preview could not be rendered.") }
+                }
+                com.example.engine.DiagnosticLogger.warn("Photo", "preview", "Preview failed: " + e.javaClass.simpleName)
+            } finally {
+                unclaimed?.takeIf { it !== original }?.recycle()
             }
         }
     }
@@ -808,7 +834,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleSplitCompare() {
-        _uiState.update { it.copy(photoSplitCompare = !it.photoSplitCompare) }
+        _uiState.update { it.copy(photoSplitCompare = !it.photoSplitCompare, photoCompareActive = false) }
     }
 
     fun setSplitPosition(pos: Float) {

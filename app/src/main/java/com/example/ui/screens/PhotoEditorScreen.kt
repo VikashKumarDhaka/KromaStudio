@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,6 +70,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -171,8 +173,8 @@ fun PhotoEditorScreen(
     var showSaveLookDialog by remember { mutableStateOf(false) }
     var saveLookName by remember { mutableStateOf("") }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var zoomScale by remember(uiState.activeProject?.id) { mutableFloatStateOf(1f) }
+    var panOffset by remember(uiState.activeProject?.id) { mutableStateOf(Offset.Zero) }
 
     val activeLiveStroke = remember { mutableStateListOf<StrokePoint>() }
     val pState = uiState.photoState
@@ -255,11 +257,13 @@ fun PhotoEditorScreen(
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             contentAlignment = Alignment.Center
         ) {
-            val canvasBitmap = if (uiState.photoCompareActive) uiState.photoOriginalBitmap else (uiState.photoRenderedBitmap ?: uiState.photoOriginalBitmap)
+            val canvasBitmap = if (uiState.photoCompareActive && !uiState.photoSplitCompare) uiState.photoOriginalBitmap else (uiState.photoRenderedBitmap ?: uiState.photoOriginalBitmap)
             val originalBitmap = uiState.photoOriginalBitmap
             val isInteractiveRetouch = activeTab == PhotoToolTab.RETOUCH
 
             if (canvasBitmap != null) {
+                val imageGesture = isInteractiveRetouch && retouchMode in setOf("DRAW", "HEAL") || uiState.photoSplitCompare
+                val imageAspect = canvasBitmap.width.toFloat() / canvasBitmap.height.coerceAtLeast(1)
                 val gestureMod = if (isInteractiveRetouch && retouchMode == "DRAW") {
                     Modifier.pointerInput(brushColorArgb, brushWidth) {
                         detectDragGestures(
@@ -283,7 +287,8 @@ fun PhotoEditorScreen(
                                     )
                                 }
                                 activeLiveStroke.clear()
-                            }
+                            },
+                            onDragCancel = { activeLiveStroke.clear() }
                         )
                     }
                 } else if (isInteractiveRetouch && retouchMode == "HEAL") {
@@ -304,7 +309,7 @@ fun PhotoEditorScreen(
                     }
                 } else {
                     Modifier
-                        .pointerInput(Unit) {
+                        .pointerInput(imageAspect) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
                                 val next = com.example.ui.components.ViewportMath.applyCentroidGesture(
                                     current = com.example.ui.components.ViewportTransform(zoomScale, panOffset.x, panOffset.y, 0f),
@@ -316,13 +321,14 @@ fun PhotoEditorScreen(
                                     viewportHeight = size.height.toFloat(),
                                     minScale = 1f,
                                     maxScale = 8f,
-                                    allowRotation = false
+                                    allowRotation = false,
+                                    contentAspect = imageAspect
                                 )
                                 zoomScale = next.scale
                                 panOffset = Offset(next.panX, next.panY)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(imageAspect) {
                             detectTapGestures(
                                 onDoubleTap = { tap ->
                                     if (zoomScale > 1.25f) {
@@ -339,34 +345,35 @@ fun PhotoEditorScreen(
                                             viewportHeight = size.height.toFloat(),
                                             minScale = 1f,
                                             maxScale = 8f,
-                                            allowRotation = false
+                                            allowRotation = false,
+                                        contentAspect = imageAspect
                                         )
                                         zoomScale = next.scale
                                         panOffset = Offset(next.panX, next.panY)
                                     }
-                                },
-                                onPress = {
-                                    onSetCompare(true)
-                                    tryAwaitRelease()
-                                    onSetCompare(false)
                                 }
                             )
                         }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp)
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = panOffset.x
-                            translationY = panOffset.y
-                        }
-                        .then(gestureMod),
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize().padding(10.dp).then(if (imageGesture) Modifier else gestureMod),
                     contentAlignment = Alignment.Center
                 ) {
+                    val fittedWidth = minOf(maxWidth, maxHeight * imageAspect)
+                    val fittedHeight = fittedWidth / imageAspect
+                    Box(
+                        modifier = Modifier
+                            .width(fittedWidth).height(fittedHeight)
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                translationX = panOffset.x
+                                translationY = panOffset.y
+                            }
+                            .then(if (imageGesture) gestureMod else Modifier),
+                        contentAlignment = Alignment.Center
+                    ) {
                     if (uiState.photoSplitCompare && originalBitmap != null) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val bmpW = canvasBitmap.width.toFloat()
@@ -431,9 +438,11 @@ fun PhotoEditorScreen(
                             drawLine(line, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1f)
                         }
                     }
+                    }
                 }
             } else {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                if (uiState.isRenderingPhoto) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                else Text("Unable to load photo", style = MaterialTheme.typography.bodyMedium)
             }
 
             // Floating Live RGB Histogram
@@ -466,6 +475,16 @@ fun PhotoEditorScreen(
                 }
             }
 
+            if (canvasBitmap != null) {
+                Row(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { zoomScale = 1f; panOffset = Offset.Zero }) { Text("${(zoomScale * 100).toInt()}% · Fit") }
+                    if (!isInteractiveRetouch && !uiState.photoSplitCompare) {
+                        TextButton(onClick = { onSetCompare(!uiState.photoCompareActive) }) {
+                            Text(if (uiState.photoCompareActive) "After" else "Before")
+                        }
+                    }
+                }
+            }
             if (isInteractiveRetouch) {
                 StudioBadge(
                     text = if (retouchMode == "HEAL") "Tap image to spot-heal" else "Drag image to paint",

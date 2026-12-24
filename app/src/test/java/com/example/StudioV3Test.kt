@@ -184,4 +184,16 @@ class StudioV3Test {
             setDataAndType(Uri.parse("https://example.com/a.mp4"), "video/mp4")
         }) { null })
     }
+
+    @Test
+    fun viewportMath_limitsPanToActualFittedImageInsteadOfLetterbox() {
+        val next = ViewportMath.applyCentroidGesture(
+            current = ViewportTransform(scale = 1f), zoomChange = 2f,
+            panChange = Offset(1000f, 1000f), rotationChange = 0f,
+            centroid = Offset(200f, 300f), viewportWidth = 400f, viewportHeight = 600f,
+            contentAspect = 3f
+        )
+        assertEquals(200f, next.panX, 0.001f)
+        assertEquals(0f, next.panY, 0.001f)
+    }
 }

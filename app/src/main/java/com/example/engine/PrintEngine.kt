@@ -42,34 +42,30 @@ object PrintEngine {
         imageHeightPx: Int,
         state: PrintStudioState
     ): PrintLayoutMetrics {
-        val paper = PrintCatalog.find(state.paperId)
-        val frame = PrintCatalog.find(state.frameId)
-        val pw = if (state.landscape) max(paper.widthMm, paper.heightMm) else min(paper.widthMm, paper.heightMm)
-        val ph = if (state.landscape) min(paper.widthMm, paper.heightMm) else max(paper.widthMm, paper.heightMm)
-
-        val fw = if (state.landscape) max(frame.widthMm, frame.heightMm) else min(frame.widthMm, frame.heightMm)
-        val fh = if (state.landscape) min(frame.widthMm, frame.heightMm) else max(frame.widthMm, frame.heightMm)
-
-        val innerW = max(10f, fw - state.mattingMm * 2f)
-        val innerH = max(10f, fh - state.mattingMm * 2f)
-
-        val zoom = state.photoZoom.coerceAtLeast(1f)
-        val ppiW = ((imageWidthPx / zoom) / (innerW / 25.4f)).roundToInt()
-        val ppiH = ((imageHeightPx / zoom) / (innerH / 25.4f)).roundToInt()
-        val effPpi = min(ppiW, ppiH).coerceAtLeast(1)
+        val layout = PrintGeometry.layout(state)
+        val tiled = PrintGeometry.tiled(state)
+        val margin = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else state.bleedMm.coerceAtLeast(0f)
+        val targetW = if (tiled) (layout.paper.width - 2f * margin) * state.tiledCols.coerceIn(1, 4) else layout.innerWidth
+        val targetH = if (tiled) (layout.paper.height - 2f * margin) * state.tiledRows.coerceIn(1, 4) else layout.innerHeight
+        val sx = targetW / imageWidthPx.coerceAtLeast(1)
+        val sy = targetH / imageHeightPx.coerceAtLeast(1)
+        val mmPerPixel = if (tiled) max(sx, sy) else when (state.fitMode) {
+            PrintFitMode.FIT -> min(sx, sy)
+            PrintFitMode.FILL, PrintFitMode.BORDERLESS, PrintFitMode.STRETCH -> max(sx, sy)
+        } * state.photoZoom.coerceIn(0.5f, 5f)
+        val effPpi = if ((!tiled && !layout.fits) || mmPerPixel <= 0f) 0 else (25.4f / mmPerPixel).roundToInt().coerceAtLeast(1)
 
         val quality = when {
-            effPpi >= 280 -> "Excellent (300 PPI ready)"
+            effPpi <= 0 -> "Invalid frame layout"
+            effPpi >= 280 -> "High resolution"
             effPpi >= 180 -> "Good (Viewing distance ok)"
             else -> "Low PPI — Consider smaller size"
         }
 
-        val gap = 4f
-        val cols = max(1, floor((pw + gap) / (fw + gap)).toInt())
-        val rows = max(1, floor((ph + gap) / (fh + gap)).toInt())
-        val fitted = state.copiesPerSheet.coerceIn(1, cols * rows)
-        val usedArea = fitted * fw * fh
-        val utilPct = ((usedArea / max(1f, pw * ph)) * 100f).roundToInt().coerceIn(1, 100)
+        val fitted = if (layout.fits) layout.count else 0
+        val usedArea = if (tiled) (layout.paper.width - margin * 2f) * (layout.paper.height - margin * 2f)
+            else fitted * layout.frame.width * layout.frame.height
+        val utilPct = (usedArea / (layout.paper.width * layout.paper.height) * 100f).roundToInt().coerceIn(0, 100)
 
         return PrintLayoutMetrics(
             effectivePpi = effPpi,
@@ -86,14 +82,26 @@ object PrintEngine {
         val ph = if (state.landscape) min(paper.widthMm, paper.heightMm) else max(paper.widthMm, paper.heightMm)
 
         val scale = longEdgePx / max(pw, ph)
-        val outW = (pw * scale).roundToInt().coerceAtLeast(300)
-        val outH = (ph * scale).roundToInt().coerceAtLeast(300)
+        val outW = (pw * scale).roundToInt().coerceAtLeast(1)
+        val outH = (ph * scale).roundToInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         drawSheetToCanvas(Canvas(bmp), source, state, outW.toFloat(), outH.toFloat(), pw, ph, tileIndex = 0)
         return bmp
     }
 
+    /** Draw directly into a hardware-backed preview canvas without allocating a sheet bitmap. */
+    fun drawPreview(canvas: Canvas, source: Bitmap, state: PrintStudioState, width: Float, height: Float) {
+        if (width <= 0f || height <= 0f) return
+        val size = PrintGeometry.paperSize(state)
+        val save = canvas.save()
+        try {
+            canvas.clipRect(0f, 0f, width, height)
+            drawSheetToCanvas(canvas, source, state, width, height, size.width, size.height, tileIndex = 0)
+        } finally { canvas.restoreToCount(save) }
+    }
+
     fun exportTrueSizePdf(context: Context, title: String, source: Bitmap, state: PrintStudioState): File {
+        require(PrintGeometry.tiled(state) || PrintGeometry.layout(state).fits) { "Selected frame does not fit the paper" }
         val paper = PrintCatalog.find(state.paperId)
         val pwMm = if (state.landscape) max(paper.widthMm, paper.heightMm) else min(paper.widthMm, paper.heightMm)
         val phMm = if (state.landscape) min(paper.widthMm, paper.heightMm) else max(paper.widthMm, paper.heightMm)
@@ -105,7 +113,7 @@ object PrintEngine {
         for (tileIdx in 0 until totalTiles) {
             val pageInfo = PdfDocument.PageInfo.Builder(ptW, ptH, tileIdx + 1).create()
             val page = doc.startPage(pageInfo)
-            drawSheetToCanvas(page.canvas, source, state, ptW.toFloat(), ptH.toFloat(), pwMm, phMm, tileIndex = tileIdx)
+            drawSheetToCanvas(page.canvas, source, state, ptW.toFloat(), ptH.toFloat(), pwMm, phMm, tileIndex = tileIdx, preview = false)
             doc.finishPage(page)
         }
 
@@ -182,7 +190,8 @@ object PrintEngine {
         canvasH: Float,
         paperWMm: Float,
         paperHMm: Float,
-        tileIndex: Int
+        tileIndex: Int,
+        preview: Boolean = true
     ) {
         val mmToPx = canvasW / paperWMm
         canvas.drawColor(Color.WHITE)
@@ -206,9 +215,7 @@ object PrintEngine {
             // Large-format poster tiling mode across multiple pages
             val r = tileIndex / tCols
             val c = tileIndex % tCols
-            val srcW = source.width / tCols
-            val srcH = source.height / tRows
-            val srcRect = Rect(c * srcW, r * srcH, min(source.width, (c + 1) * srcW), min(source.height, (r + 1) * srcH))
+            val srcRect = Rect(c * source.width / tCols, r * source.height / tRows, (c + 1) * source.width / tCols, (r + 1) * source.height / tRows)
             val margin = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else state.bleedMm * mmToPx
             val dstRect = RectF(margin, margin, canvasW - margin, canvasH - margin)
             canvas.drawBitmap(source, srcRect, dstRect, imgPaint)
@@ -216,23 +223,15 @@ object PrintEngine {
             return
         }
 
-        val frame = PrintCatalog.find(state.frameId)
-        val fwMm = min(paperWMm, if (state.landscape) max(frame.widthMm, frame.heightMm) else min(frame.widthMm, frame.heightMm))
-        val fhMm = min(paperHMm, if (state.landscape) min(frame.widthMm, frame.heightMm) else max(frame.widthMm, frame.heightMm))
-        val gapMm = 4f
-        val cols = max(1, floor((paperWMm + gapMm) / (fwMm + gapMm)).toInt())
-        val rows = max(1, floor((paperHMm + gapMm) / (fhMm + gapMm)).toInt())
-        val count = state.copiesPerSheet.coerceIn(1, cols * rows)
-
-        val cellW = fwMm * mmToPx
-        val cellH = fhMm * mmToPx
-        val gapPx = gapMm * mmToPx
-        val usedCols = min(cols, count)
-        val usedRows = ceil(count.toFloat() / cols).toInt()
-        val totalW = usedCols * cellW + (usedCols - 1) * gapPx
-        val totalH = usedRows * cellH + (usedRows - 1) * gapPx
-        val startX = (canvasW - totalW) / 2f
-        val startY = (canvasH - totalH) / 2f
+        val layout = PrintGeometry.layout(state)
+        if (!layout.fits) return
+        val cols = layout.cols
+        val count = layout.count
+        val cellW = layout.frame.width * mmToPx
+        val cellH = layout.frame.height * mmToPx
+        val gapPx = PrintGeometry.GAP_MM * mmToPx
+        val startX = layout.startX * mmToPx
+        val startY = layout.startY * mmToPx
 
         for (i in 0 until count) {
             val r = i / cols
@@ -240,14 +239,14 @@ object PrintEngine {
             val outer = RectF(startX + c * (cellW + gapPx), startY + r * (cellH + gapPx), startX + c * (cellW + gapPx) + cellW, startY + r * (cellH + gapPx) + cellH)
 
             // Draw mat background
-            val matPx = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else state.mattingMm * mmToPx
+            val matPx = layout.mat * mmToPx
             val matPaint = Paint().apply { color = state.matColorArgb.toInt() }
             canvas.drawRect(outer, matPaint)
 
             val inner = RectF(outer.left + matPx, outer.top + matPx, outer.right - matPx, outer.bottom - matPx)
             if (inner.width() > 4f && inner.height() > 4f) {
                 drawBitmapWithFitMode(canvas, source, inner, state, imgPaint)
-                if (state.showAlignmentGuides && (kotlin.math.abs(state.photoPanX) > 0.005f || kotlin.math.abs(state.photoPanY) > 0.005f || kotlin.math.abs(state.photoRotationDeg) > 0.5f)) {
+                if (preview && state.showAlignmentGuides && (kotlin.math.abs(state.photoPanX) > 0.005f || kotlin.math.abs(state.photoPanY) > 0.005f || kotlin.math.abs(state.photoRotationDeg) > 0.5f)) {
                     val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.argb(140, 232, 168, 56)
                         style = Paint.Style.STROKE
@@ -262,7 +261,7 @@ object PrintEngine {
             if (state.showCutMarks) {
                 canvas.drawRect(outer, cutPaint)
             }
-            if (state.showSafeArea && state.bleedMm > 0f && state.fitMode != PrintFitMode.BORDERLESS) {
+            if (preview && state.showSafeArea && state.bleedMm > 0f && state.fitMode != PrintFitMode.BORDERLESS) {
                 val bPx = state.bleedMm * mmToPx
                 canvas.drawRect(RectF(outer.left + bPx, outer.top + bPx, outer.right - bPx, outer.bottom - bPx), safePaint)
             }
@@ -278,16 +277,15 @@ object PrintEngine {
         if (mode == PrintFitMode.STRETCH && state.photoZoom == 1f && state.photoPanX == 0f && state.photoPanY == 0f && state.photoRotationDeg == 0f && !state.photoFlipX) {
             canvas.drawBitmap(src, null, dst, paint)
         } else {
-            val baseScale = when (mode) {
-                PrintFitMode.FIT -> min(dst.width() / bw, dst.height() / bh)
-                PrintFitMode.FILL, PrintFitMode.BORDERLESS -> max(dst.width() / bw, dst.height() / bh)
-                PrintFitMode.STRETCH -> max(dst.width() / bw, dst.height() / bh)
-            }
-            val scale = baseScale * state.photoZoom.coerceIn(0.5f, 6f)
-            val sx = if (state.photoFlipX) -scale else scale
+            val fitX = dst.width() / bw
+            val fitY = dst.height() / bh
+            val baseScale = if (mode == PrintFitMode.FIT) min(fitX, fitY) else max(fitX, fitY)
+            val zoom = state.photoZoom.coerceIn(0.5f, 5f)
+            val sx = (if (mode == PrintFitMode.STRETCH) fitX else baseScale) * zoom * if (state.photoFlipX) -1f else 1f
+            val sy = (if (mode == PrintFitMode.STRETCH) fitY else baseScale) * zoom
             val matrix = android.graphics.Matrix().apply {
                 postTranslate(-bw / 2f, -bh / 2f)
-                postScale(sx, scale)
+                postScale(sx, sy)
                 postRotate(state.photoRotationDeg)
                 postTranslate(dst.centerX() + state.photoPanX * dst.width(), dst.centerY() + state.photoPanY * dst.height())
             }
