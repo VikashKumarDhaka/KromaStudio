@@ -185,12 +185,14 @@ fun PassportStudioScreen(
         }
 
         // Precision Preview Canvas
-        Box(
+        com.example.ui.components.InteractiveCanvasViewport(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(16.dp),
-            contentAlignment = Alignment.Center
+            enabled = showSheetMode,
+            maxScale = 6f,
+            resetKey = showSheetMode
         ) {
             val previewBmp = if (showSheetMode) sheetPreview else renderedBitmap
             if (previewBmp != null) {
@@ -202,11 +204,12 @@ fun PassportStudioScreen(
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
                         .pointerInput(showSheetMode) {
                             if (!showSheetMode) {
-                                detectTransformGestures { _, pan, zoom, _ ->
+                                detectTransformGestures { _, pan, zoom, rot ->
                                     state = state.copy(
                                         zoom = (state.zoom * zoom).coerceIn(0.75f, 3.5f),
                                         panX = (state.panX + pan.x / size.width.coerceAtLeast(1)).coerceIn(-0.4f, 0.4f),
-                                        panY = (state.panY + pan.y / size.height.coerceAtLeast(1)).coerceIn(-0.4f, 0.4f)
+                                        panY = (state.panY + pan.y / size.height.coerceAtLeast(1)).coerceIn(-0.4f, 0.4f),
+                                        rotationDeg = (state.rotationDeg + rot).coerceIn(-25f, 25f)
                                     )
                                 }
                             }

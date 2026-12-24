@@ -35,7 +35,15 @@ data class PrintStudioState(
     val copiesPerSheet: Int = 1,
     val tiledCols: Int = 1,
     val tiledRows: Int = 1,
-    val matColorArgb: Long = 0xFFFFFFFFL
+    val matColorArgb: Long = 0xFFFFFFFFL,
+    // Independent photo transform inside the physical frame (never alters paper size)
+    val photoZoom: Float = 1f,
+    val photoPanX: Float = 0f,
+    val photoPanY: Float = 0f,
+    val photoRotationDeg: Float = 0f,
+    val photoFlipX: Boolean = false,
+    val showAlignmentGuides: Boolean = true,
+    val previewSingleFrameOnly: Boolean = false
 )
 
 data class PrintLayoutMetrics(

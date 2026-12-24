@@ -125,6 +125,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val playbackController by lazy {
         playbackControllerInitialized = true
         com.example.engine.UnifiedPlaybackController(application).also { controller ->
+            controller.setPositionPersistenceListener { track, pos ->
+                com.example.engine.MediaLibraryEngine.recordPlaybackPosition(application, track, pos)
+            }
             viewModelScope.launch {
                 controller.state.collect { _playbackState.value = it }
             }
@@ -164,6 +167,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var ttsReady = false
 
     init {
+        com.example.engine.DiagnosticLogger.init(application)
         viewModelScope.launch {
             val prefs = preferences.settings.first()
             val caps = withContext(Dispatchers.IO) { DeviceCapabilityDetector.detect(application) }
@@ -350,6 +354,66 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.saveProject(project)
             openProject(project)
+        }
+    }
+
+    fun handleIncomingIntent(intent: android.content.Intent?) {
+        val app = getApplication<Application>()
+        val route = com.example.engine.IntentRouter.parse(intent) { uri ->
+            runCatching { app.contentResolver.getType(uri) }.getOrNull()
+        } ?: return
+
+        com.example.engine.DiagnosticLogger.info("Intent", "route", "Routed external intent: ${route.javaClass.simpleName}")
+        when (route) {
+            is com.example.engine.IncomingMediaRoute.OpenPhoto -> importPhotoUri(route.uri)
+            is com.example.engine.IncomingMediaRoute.OpenVideo -> {
+                if (route.forEdit) {
+                    importVideoUri(route.uri)
+                } else {
+                    val item = com.example.model.MediaTrackItem(
+                        id = "ext_${UUID.randomUUID().toString().take(6)}",
+                        title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Video",
+                        artist = "External",
+                        uri = route.uri.toString(),
+                        isVideo = true,
+                        folderLabel = "External"
+                    )
+                    com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
+                    playbackController.playTrack(item, com.example.model.PlaybackMode.VIDEO, replaceQueue = true)
+                    navigateTo(StudioDestination.VIDEO_PLAYER)
+                }
+            }
+            is com.example.engine.IncomingMediaRoute.OpenAudio -> {
+                val item = com.example.model.MediaTrackItem(
+                    id = "ext_${UUID.randomUUID().toString().take(6)}",
+                    title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Audio",
+                    artist = "External",
+                    uri = route.uri.toString(),
+                    isVideo = false,
+                    folderLabel = "External"
+                )
+                com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
+                playbackController.playTrack(item, com.example.model.PlaybackMode.AUDIO_ONLY, replaceQueue = true)
+                navigateTo(StudioDestination.AUDIO_PLAYER)
+            }
+            is com.example.engine.IncomingMediaRoute.OpenMultipleVideos -> {
+                val queue = route.uris.mapIndexed { i, u ->
+                    com.example.model.MediaTrackItem("extv_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Video ${i + 1}", "Shared", u.toString(), isVideo = true, folderLabel = "Shared")
+                }
+                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.VIDEO)
+                navigateTo(StudioDestination.VIDEO_PLAYER)
+            }
+            is com.example.engine.IncomingMediaRoute.OpenMultipleAudio -> {
+                val queue = route.uris.mapIndexed { i, u ->
+                    com.example.model.MediaTrackItem("exta_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Track ${i + 1}", "Shared", u.toString(), isVideo = false, folderLabel = "Shared")
+                }
+                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.AUDIO_ONLY)
+                navigateTo(StudioDestination.AUDIO_PLAYER)
+            }
+            is com.example.engine.IncomingMediaRoute.OpenMultiplePhotos -> {
+                importPhotoUri(route.uris.first())
+                postMessage("Opened first of ${route.uris.size} shared photos (use Collage for multi-photo layouts).")
+            }
         }
     }
 

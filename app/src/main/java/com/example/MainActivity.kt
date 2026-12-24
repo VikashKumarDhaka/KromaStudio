@@ -78,16 +78,32 @@ import com.example.ui.theme.KromaStudioTheme
 import com.example.ui.theme.TrackAudioEmerald
 
 class MainActivity : ComponentActivity() {
+    private val pendingIntent = kotlinx.coroutines.flow.MutableStateFlow<android.content.Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingIntent.value = intent
         setContent {
             val vm: StudioViewModel = viewModel()
             val settings by vm.settings.collectAsStateWithLifecycle()
+            val incoming by pendingIntent.collectAsStateWithLifecycle()
+            LaunchedEffect(incoming) {
+                if (incoming != null) {
+                    vm.handleIncomingIntent(incoming)
+                    pendingIntent.value = null
+                }
+            }
             KromaStudioTheme(darkTheme = settings.darkTheme) {
                 KromaStudioApp(vm)
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingIntent.value = intent
     }
 }
 
@@ -368,6 +384,20 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             onMessage = vm::postMessage
                         )
 
+                        StudioDestination.MEDIA_LIBRARY -> com.example.ui.screens.MediaLibraryScreen(
+                            controller = vm.playbackController,
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onOpenVideoPlayer = { vm.navigateTo(StudioDestination.VIDEO_PLAYER) },
+                            onOpenAudioPlayer = { vm.navigateTo(StudioDestination.AUDIO_PLAYER) },
+                            onOpenPhotoUri = vm::importPhotoUri,
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.DIAGNOSTICS -> com.example.ui.screens.DiagnosticsScreen(
+                            onBack = { vm.navigateTo(StudioDestination.SETTINGS) },
+                            onMessage = vm::postMessage
+                        )
+
                         StudioDestination.PROJECTS -> ProjectsScreen(
                             projects = projects,
                             customPresets = customPresets,
@@ -388,7 +418,8 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             onAutosaveChange = vm::setAutosave,
                             onShowGridChange = vm::setShowGrid,
                             onShowHistogramChange = vm::setShowHistogram,
-                            onHapticsChange = vm::setHaptics
+                            onHapticsChange = vm::setHaptics,
+                            onOpenDiagnostics = { vm.navigateTo(StudioDestination.DIAGNOSTICS) }
                         )
                     }
                 }

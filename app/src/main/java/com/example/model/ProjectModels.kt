@@ -12,6 +12,8 @@ enum class StudioDestination {
     VIDEO_PLAYER,
     AUDIO_PLAYER,
     AUDIO_EXTRACTOR,
+    MEDIA_LIBRARY,
+    DIAGNOSTICS,
     PROJECTS,
     SETTINGS
 }

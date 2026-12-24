@@ -53,8 +53,9 @@ object PrintEngine {
         val innerW = max(10f, fw - state.mattingMm * 2f)
         val innerH = max(10f, fh - state.mattingMm * 2f)
 
-        val ppiW = (imageWidthPx / (innerW / 25.4f)).roundToInt()
-        val ppiH = (imageHeightPx / (innerH / 25.4f)).roundToInt()
+        val zoom = state.photoZoom.coerceAtLeast(1f)
+        val ppiW = ((imageWidthPx / zoom) / (innerW / 25.4f)).roundToInt()
+        val ppiH = ((imageHeightPx / zoom) / (innerH / 25.4f)).roundToInt()
         val effPpi = min(ppiW, ppiH).coerceAtLeast(1)
 
         val quality = when {
@@ -245,7 +246,17 @@ object PrintEngine {
 
             val inner = RectF(outer.left + matPx, outer.top + matPx, outer.right - matPx, outer.bottom - matPx)
             if (inner.width() > 4f && inner.height() > 4f) {
-                drawBitmapWithFitMode(canvas, source, inner, state.fitMode, imgPaint)
+                drawBitmapWithFitMode(canvas, source, inner, state, imgPaint)
+                if (state.showAlignmentGuides && (kotlin.math.abs(state.photoPanX) > 0.005f || kotlin.math.abs(state.photoPanY) > 0.005f || kotlin.math.abs(state.photoRotationDeg) > 0.5f)) {
+                    val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(140, 232, 168, 56)
+                        style = Paint.Style.STROKE
+                        strokeWidth = max(1f, 0.18f * mmToPx)
+                        pathEffect = DashPathEffect(floatArrayOf(2f * mmToPx, 2f * mmToPx), 0f)
+                    }
+                    canvas.drawLine(inner.centerX(), inner.top, inner.centerX(), inner.bottom, guidePaint)
+                    canvas.drawLine(inner.left, inner.centerY(), inner.right, inner.centerY(), guidePaint)
+                }
             }
 
             if (state.showCutMarks) {
@@ -258,29 +269,29 @@ object PrintEngine {
         }
     }
 
-    private fun drawBitmapWithFitMode(canvas: Canvas, src: Bitmap, dst: RectF, mode: PrintFitMode, paint: Paint) {
+    private fun drawBitmapWithFitMode(canvas: Canvas, src: Bitmap, dst: RectF, state: PrintStudioState, paint: Paint) {
         val bw = src.width.toFloat()
         val bh = src.height.toFloat()
+        val mode = state.fitMode
         canvas.save()
         canvas.clipRect(dst)
-        when (mode) {
-            PrintFitMode.STRETCH -> canvas.drawBitmap(src, null, dst, paint)
-            PrintFitMode.FIT -> {
-                val s = min(dst.width() / bw, dst.height() / bh)
-                val dw = bw * s
-                val dh = bh * s
-                val l = dst.centerX() - dw / 2f
-                val t = dst.centerY() - dh / 2f
-                canvas.drawBitmap(src, null, RectF(l, t, l + dw, t + dh), paint)
+        if (mode == PrintFitMode.STRETCH && state.photoZoom == 1f && state.photoPanX == 0f && state.photoPanY == 0f && state.photoRotationDeg == 0f && !state.photoFlipX) {
+            canvas.drawBitmap(src, null, dst, paint)
+        } else {
+            val baseScale = when (mode) {
+                PrintFitMode.FIT -> min(dst.width() / bw, dst.height() / bh)
+                PrintFitMode.FILL, PrintFitMode.BORDERLESS -> max(dst.width() / bw, dst.height() / bh)
+                PrintFitMode.STRETCH -> max(dst.width() / bw, dst.height() / bh)
             }
-            PrintFitMode.FILL, PrintFitMode.BORDERLESS -> {
-                val s = max(dst.width() / bw, dst.height() / bh)
-                val dw = bw * s
-                val dh = bh * s
-                val l = dst.centerX() - dw / 2f
-                val t = dst.centerY() - dh / 2f
-                canvas.drawBitmap(src, null, RectF(l, t, l + dw, t + dh), paint)
+            val scale = baseScale * state.photoZoom.coerceIn(0.5f, 6f)
+            val sx = if (state.photoFlipX) -scale else scale
+            val matrix = android.graphics.Matrix().apply {
+                postTranslate(-bw / 2f, -bh / 2f)
+                postScale(sx, scale)
+                postRotate(state.photoRotationDeg)
+                postTranslate(dst.centerX() + state.photoPanX * dst.width(), dst.centerY() + state.photoPanY * dst.height())
             }
+            canvas.drawBitmap(src, matrix, paint)
         }
         canvas.restore()
     }

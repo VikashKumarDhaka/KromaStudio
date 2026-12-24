@@ -50,6 +50,7 @@ fun SettingsScreen(
     onShowGridChange: (Boolean) -> Unit,
     onShowHistogramChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -188,6 +189,31 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+        // Diagnostics & Logs Entry Card
+        item {
+            Card(
+                onClick = onOpenDiagnostics,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth().testTag("settings_open_diagnostics_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Diagnostics & Logs", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Inspect playback seek events, decoder recovery, crashes & export TXT/JSON",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StudioBadge(text = "Open", color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

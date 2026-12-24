@@ -306,17 +306,45 @@ fun PhotoEditorScreen(
                 } else {
                     Modifier
                         .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val newScale = (zoomScale * zoom).coerceIn(1f, 5f)
-                                zoomScale = newScale
-                                panOffset = if (newScale > 1.02f) panOffset + pan else Offset.Zero
+                            detectTransformGestures { centroid, pan, zoom, _ ->
+                                val next = com.example.ui.components.ViewportMath.applyCentroidGesture(
+                                    current = com.example.ui.components.ViewportTransform(zoomScale, panOffset.x, panOffset.y, 0f),
+                                    zoomChange = zoom,
+                                    panChange = pan,
+                                    rotationChange = 0f,
+                                    centroid = centroid,
+                                    viewportWidth = size.width.toFloat(),
+                                    viewportHeight = size.height.toFloat(),
+                                    minScale = 1f,
+                                    maxScale = 8f,
+                                    allowRotation = false
+                                )
+                                zoomScale = next.scale
+                                panOffset = Offset(next.panX, next.panY)
                             }
                         }
                         .pointerInput(Unit) {
                             detectTapGestures(
-                                onDoubleTap = {
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
+                                onDoubleTap = { tap ->
+                                    if (zoomScale > 1.25f) {
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                    } else {
+                                        val next = com.example.ui.components.ViewportMath.applyCentroidGesture(
+                                            current = com.example.ui.components.ViewportTransform(zoomScale, panOffset.x, panOffset.y, 0f),
+                                            zoomChange = 2.5f / zoomScale.coerceAtLeast(0.1f),
+                                            panChange = Offset.Zero,
+                                            rotationChange = 0f,
+                                            centroid = tap,
+                                            viewportWidth = size.width.toFloat(),
+                                            viewportHeight = size.height.toFloat(),
+                                            minScale = 1f,
+                                            maxScale = 8f,
+                                            allowRotation = false
+                                        )
+                                        zoomScale = next.scale
+                                        panOffset = Offset(next.panX, next.panY)
+                                    }
                                 },
                                 onPress = {
                                     onSetCompare(true)

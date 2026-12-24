@@ -197,6 +197,10 @@ fun HomeScreen(
                     CompactToolTile("Audio Player", Icons.Default.Headphones, TrackAudioEmerald, { onNavigateStudio(StudioDestination.AUDIO_PLAYER) }, Modifier.weight(1f).testTag("home_audio_player_tile"))
                     CompactToolTile("Extract Audio", Icons.Default.AudioFile, MaterialTheme.colorScheme.primary, { onNavigateStudio(StudioDestination.AUDIO_EXTRACTOR) }, Modifier.weight(1f).testTag("home_extractor_tile"))
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactToolTile("Media Browser & Folders", Icons.Outlined.FolderOpen, MaterialTheme.colorScheme.secondary, { onNavigateStudio(StudioDestination.MEDIA_LIBRARY) }, Modifier.weight(1f).testTag("home_media_browser_tile"))
+                    CompactToolTile("Diagnostics & Logs", Icons.Default.Speed, MaterialTheme.colorScheme.tertiary, { onNavigateStudio(StudioDestination.DIAGNOSTICS) }, Modifier.weight(1f).testTag("home_diagnostics_tile"))
+                }
             }
         }
 

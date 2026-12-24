@@ -15,13 +15,55 @@ enum class PlayerAspectMode(val label: String) {
     FIT("Fit"),
     FILL("Fill"),
     STRETCH("Stretch"),
+    ORIGINAL("Original"),
     R_16_9("16:9"),
     R_4_3("4:3")
+}
+
+enum class PlayerOrientationMode(val label: String) {
+    AUTO_VIDEO("Auto Video"),
+    DEVICE("Device"),
+    PORTRAIT("Portrait"),
+    LANDSCAPE("Landscape"),
+    LOCKED("Locked")
 }
 
 enum class AudioExportFormat(val extension: String, val label: String, val mimeType: String) {
     M4A_COPY("m4a", "M4A (Stream Copy / AAC)", "audio/mp4"),
     WAV_PCM("wav", "WAV (Lossless PCM)", "audio/wav")
+}
+
+data class AudioTrackOption(
+    val id: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String,
+    val channels: Int,
+    val selected: Boolean
+)
+
+data class MediaTechnicalInfo(
+    val containerMime: String = "",
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val rotationDeg: Int = 0,
+    val fps: Float = 0f,
+    val bitrateKbps: Int = 0,
+    val videoDecoder: String = "",
+    val audioDecoder: String = "",
+    val isSeekable: Boolean = true
+) {
+    val summary: String
+        get() = buildList {
+            if (width > 0 && height > 0) add("${width}×${height}")
+            if (fps > 0f) add("${"%.1f".format(fps)} fps")
+            if (videoCodec.isNotBlank()) add(videoCodec)
+            if (audioCodec.isNotBlank()) add(audioCodec)
+            if (!isSeekable) add("Non-seekable")
+        }.joinToString(" · ").ifBlank { "Probing…" }
 }
 
 data class MediaTrackItem(
@@ -34,6 +76,9 @@ data class MediaTrackItem(
     val isFavorite: Boolean = false,
     val lastPositionMs: Long = 0L,
     val folderLabel: String = "Library",
+    val sizeBytes: Long = 0L,
+    val dateAddedMs: Long = 0L,
+    val mimeType: String = "",
     val bookmarksMs: List<Long> = emptyList(),
     val sampleDrawableName: String? = null
 )
@@ -77,3 +122,32 @@ data class AudioExtractionJob(
     val outputPath: String? = null,
     val outputSizeBytes: Long = 0L
 )
+
+/**
+ * Pure, testable seek-target validator that prevents clamping valid seeks to 0ms when duration is unknown/unset.
+ */
+object SeekPolicy {
+    fun resolveSafeTargetMs(
+        requestedMs: Long,
+        knownDurationMs: Long,
+        isSeekable: Boolean,
+        fallbackPositionMs: Long
+    ): Long? {
+        if (!isSeekable) return null
+        val nonNegative = requestedMs.coerceAtLeast(0L)
+        return when {
+            knownDurationMs > 0L -> nonNegative.coerceAtMost(knownDurationMs)
+            fallbackPositionMs >= 0L -> nonNegative // Allow seeking forward/back even while duration is still probing
+            else -> nonNegative
+        }
+    }
+
+    fun isTransientResetToZero(
+        reportedPositionMs: Long,
+        previousValidPositionMs: Long,
+        pendingSeekTargetMs: Long?
+    ): Boolean {
+        if (pendingSeekTargetMs == null) return false
+        return pendingSeekTargetMs > 1500L && reportedPositionMs <= 250L && previousValidPositionMs > 1000L
+    }
+}

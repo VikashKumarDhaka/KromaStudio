@@ -158,16 +158,17 @@ fun CollageStudioScreen(
             }
         }
 
-        // Large Unobstructed Collage Canvas
-        Box(
+        // Large Unobstructed Interactive Collage Canvas
+        com.example.ui.components.InteractiveCanvasViewport(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
+                .padding(12.dp),
+            maxScale = 6f,
+            resetKey = state.templateId
         ) {
             previewBitmap?.let { bmp ->
-                val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.5f, 1.9f)
+                val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.45f, 2.2f)
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Collage live preview",
