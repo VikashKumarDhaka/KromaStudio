@@ -8,6 +8,10 @@
 - Current coding session has JDK 21 but no Android SDK/Gradle executable; direct Git clone failed certificate verification. GitHub API access is working. No device or emulator testing performed here.
 - Main release workflow builds and publishes on main/master/tag pushes or manual dispatch. It regenerates a debug key when none exists; published debug builds may be signed differently across runs. Do not assume update compatibility. Preserve existing install/user data and plan a dedicated stable test-signing strategy separately. Never commit private keys.
 
+## Stage 0 validation update
+- Review workflow run [51629989256](https://github.com/VikashKumarDhaka/KromaStudio/actions/runs/51629989256) passed unit tests and built/uploaded the debug APK. Android lint identified one existing fatal error: unused BoxWithConstraints scope in PhotoEditorScreen.kt (125 warnings, 3 hints also reported).
+- Replaced the unused constraint scope with the already imported Box; no constraints were consumed by its content. Re-run the unchanged CI quality gates to confirm. Warnings remain tracked for future cleanup; do not suppress lint.
+
 ## Prioritized defect register (static source inspection, not device reproduction)
 
 | ID | Priority | Finding / evidence | Acceptance test |
