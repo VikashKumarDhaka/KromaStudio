@@ -8,7 +8,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 1 | Playback seek/queue regressions and review build passed (run 51632550262); physical playback not yet verified. |
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
-| 4 | Stage 4A candidate: photo/print/viewport changes below, CI pending. Dedicated collage and passport preview optimization still pending. |
+| 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B collage/passport candidate; CI and physical-device validation pending. |
 | 5 | Pending: auditing and fixing photo/video/audio editing and exports against real output. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
@@ -44,6 +44,12 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Reject oversize frames instead of silently shrinking them. Improve PPI estimates for fit/fill/stretch based on actual embedded bitmap and print dimensions; borderless ignores mat. Preserve independent stretch axes under transforms. Preview-only alignment/safe guides no longer print; tiled poster framing controls explicitly disabled because that workflow currently uses source tiles.
 - Add three pure print geometry regression tests plus a fitted-image pan bound test.
 - Follow-up: optimize collage/ID preview rendering and cell editing, inspect print high-resolution re-decode and native page selection/cancellation, audit poster tiling output and image EXIF transforms.
+
+## Stage 4B — live collage and passport studio
+- Keep decoded collage sources cached; preview and export share the same Canvas renderer and cell transforms. Tap to select a cell; pan, pinch and rotate the selected cell directly. Provide replacement and reset actions. Prevent a smaller template or import from silently dropping selected photos.
+- Passport photo uses live framing and cached color processing; defer sheet/quality-check work rather than repeatedly recompressing during touch input. Add explicit numeric size fields and units, exact requested output geometry within supported pixel limits, and fail clearly for an oversize sheet or invalid output.
+- Build exports from current state rather than stale preview. Correct ID-photo print-sheet configuration, write JPEG resolution metadata, enforce the actual final JPEG size cap including metadata, and report failures. Preserve originals.
+- Add collage scaling and passport physical dimension regression tests. Real device smoothness, biometric suitability and printer-driver results still require acceptance testing; no automatic passport compliance guarantee.
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

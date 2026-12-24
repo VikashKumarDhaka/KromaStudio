@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -60,12 +62,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.engine.MediaExportManager
 import com.example.engine.PassportEngine
@@ -79,6 +86,7 @@ import com.example.model.PrintStudioState
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.StudioSlider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -96,12 +104,23 @@ fun PassportStudioScreen(
     var sourceUri by remember { mutableStateOf("") }
     var sampleDrawable by remember { mutableStateOf<String?>("img_sample_portrait") }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var preparedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var sheetPreview by remember { mutableStateOf<Bitmap?>(null) }
     var showSheetMode by remember { mutableStateOf(false) }
     var checks by remember { mutableStateOf<List<PassportValidationCheck>>(emptyList()) }
-    var fittedCopies by remember { mutableStateOf(4) }
-    var activeTab by remember { mutableStateOf("PRESET") } // PRESET, ADJUST, SHEET, CHECK
+    var fittedCopies by remember { mutableStateOf(0) }
+    var isExporting by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf("PRESET") }
+    var widthText by remember(state.customUnit) { mutableStateOf(state.customWidth.toString()) }
+    var heightText by remember(state.customUnit) { mutableStateOf(state.customHeight.toString()) }
+    val customWidthPx = widthText.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.let {
+        PassportPresets.toMm(it, state.customUnit, state.ppi) / 25.4f * state.ppi
+    }
+    val customHeightPx = heightText.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.let {
+        PassportPresets.toMm(it, state.customUnit, state.ppi) / 25.4f * state.ppi
+    }
+    val validDimensions = state.presetId != "custom_id" || (customWidthPx != null && customHeightPx != null &&
+        customWidthPx in 32f..4000f && customHeightPx in 32f..4000f && customWidthPx * customHeightPx <= 8_000_000f)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -112,29 +131,48 @@ fun PassportStudioScreen(
     }
 
     LaunchedEffect(sourceUri, sampleDrawable) {
+        sourceBitmap = null
+        preparedBitmap = null
+        sheetPreview = null
         val loaded = withContext(Dispatchers.IO) {
             MediaExportManager.loadWorkingBitmap(context, sourceUri, sampleDrawable, 1440)
         }
         sourceBitmap = loaded
     }
 
-    LaunchedEffect(sourceBitmap, state, showSheetMode) {
+    LaunchedEffect(sourceBitmap, state.brightnessBoost, state.removeBackground, state.bgTolerance, state.bgColorArgb) {
         val src = sourceBitmap ?: return@LaunchedEffect
-        val result = withContext(Dispatchers.Default) {
-            val single = PassportEngine.renderSinglePhoto(src, state)
-            val estBytes = PassportEngine.compressToTargetBytes(single, state.targetMaxKb).size.toLong()
-            val vChecks = PassportEngine.validate(single, state, estBytes)
-            val (wMm, hMm) = PassportEngine.effectiveSizeMm(state)
-            val paper = PrintCatalog.find(state.sheetPaperId)
-            val (sheet, count) = PassportEngine.renderPrintSheet(
-                single, paper.widthMm, paper.heightMm, wMm, hMm, state.ppi.coerceAtMost(200), state.sheetCopies, state.showCutMarks
-            )
-            Triple(single, vChecks, sheet to count)
-        }
-        renderedBitmap = result.first
-        checks = result.second
-        sheetPreview = result.third.first
-        fittedCopies = result.third.second
+        delay(80L)
+        try {
+            preparedBitmap = withContext(Dispatchers.Default) { PassportEngine.preparePortrait(src, state) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { onMessage("Portrait preview could not be prepared.") }
+    }
+
+    // Compression and whole-sheet rasterization are not part of the interactive framing path.
+    LaunchedEffect(preparedBitmap, state, showSheetMode, activeTab, validDimensions) {
+        val src = preparedBitmap ?: return@LaunchedEffect
+        if (!validDimensions || (!showSheetMode && activeTab != "CHECK")) return@LaunchedEffect
+        delay(180L)
+        try {
+            val result = withContext(Dispatchers.Default) {
+                val single = PassportEngine.renderPreparedPhoto(src, state)
+                try {
+                    val validation = if (activeTab == "CHECK") PassportEngine.validate(single, state,
+                        PassportEngine.compressToTargetBytes(single, state.targetMaxKb).size.toLong()) else emptyList()
+                    val sheet = if (showSheetMode) {
+                        val (wMm, hMm) = PassportEngine.effectiveSizeMm(state)
+                        val paper = PrintCatalog.find(state.sheetPaperId)
+                        PassportEngine.renderPrintSheet(single, paper.widthMm, paper.heightMm,
+                            wMm, hMm, state.ppi.coerceAtMost(150), state.sheetCopies, state.showCutMarks)
+                    } else null
+                    validation to sheet
+                } finally { single.recycle() }
+            }
+            if (activeTab == "CHECK") checks = result.first
+            result.second?.let { (bitmap, count) -> sheetPreview = bitmap; fittedCopies = count }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { onMessage(e.message ?: "Unable to render ID preview.") }
     }
 
     val preset = PassportPresets.find(state.presetId)
@@ -194,9 +232,11 @@ fun PassportStudioScreen(
             maxScale = 6f,
             resetKey = showSheetMode
         ) {
-            val previewBmp = if (showSheetMode) sheetPreview else renderedBitmap
-            if (previewBmp != null) {
-                val ratio = (previewBmp.width.toFloat() / previewBmp.height.coerceAtLeast(1)).coerceIn(0.45f, 1.8f)
+            val previewBmp = if (showSheetMode) sheetPreview else preparedBitmap
+            if (!validDimensions) {
+                Text("Enter valid image dimensions (32–4000 px per side, up to 8 megapixels).", modifier = Modifier.align(Alignment.Center).padding(16.dp), color = MaterialTheme.colorScheme.error)
+            } else if (previewBmp != null) {
+                val ratio = if (showSheetMode) previewBmp.width.toFloat() / previewBmp.height.coerceAtLeast(1) else effWMm / effHMm
                 Box(
                     modifier = Modifier
                         .aspectRatio(ratio)
@@ -206,21 +246,25 @@ fun PassportStudioScreen(
                             if (!showSheetMode) {
                                 detectTransformGestures { _, pan, zoom, rot ->
                                     state = state.copy(
-                                        zoom = (state.zoom * zoom).coerceIn(0.75f, 3.5f),
+                                        zoom = (state.zoom * zoom).coerceIn(0.75f, 3f),
                                         panX = (state.panX + pan.x / size.width.coerceAtLeast(1)).coerceIn(-0.4f, 0.4f),
                                         panY = (state.panY + pan.y / size.height.coerceAtLeast(1)).coerceIn(-0.4f, 0.4f),
-                                        rotationDeg = (state.rotationDeg + rot).coerceIn(-25f, 25f)
+                                        rotationDeg = (state.rotationDeg + rot).coerceIn(-15f, 15f)
                                     )
                                 }
                             }
                         }
                 ) {
-                    Image(
-                        bitmap = previewBmp.asImageBitmap(),
-                        contentDescription = "Passport photo preview",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (showSheetMode) {
+                        Image(bitmap = previewBmp.asImageBitmap(), contentDescription = "Passport print sheet preview",
+                            contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Canvas(Modifier.fillMaxSize().semantics { contentDescription = "ID photo preview" }) {
+                            drawIntoCanvas { canvas ->
+                                PassportEngine.drawPreparedPhoto(canvas.nativeCanvas, previewBmp, state, size.width, size.height)
+                            }
+                        }
+                    }
                     if (!showSheetMode && state.showGuides) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val w = size.width
@@ -245,7 +289,7 @@ fun PassportStudioScreen(
             }
             if (state.complianceStrictMode) {
                 StudioBadge(
-                    text = "COMPLIANCE MODE",
+                    text = "ID photo guides",
                     color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.align(Alignment.TopStart)
                 )
@@ -264,7 +308,7 @@ fun PassportStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf("PRESET" to "Presets", "ADJUST" to "Align & BG", "SHEET" to "Print Sheet", "CHECK" to "Validate (${checks.count { it.passed }}/${checks.size})").forEach { (id, lbl) ->
-                        FilterChip(selected = activeTab == id, onClick = { activeTab = id; if (id == "SHEET") showSheetMode = true }, label = { Text(lbl) })
+                        FilterChip(selected = activeTab == id, onClick = { activeTab = id; showSheetMode = id == "SHEET" }, label = { Text(lbl) })
                     }
                 }
 
@@ -306,11 +350,33 @@ fun PassportStudioScreen(
                             if (state.presetId == "custom_id") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     DimensionUnit.entries.forEach { u ->
-                                        FilterChip(selected = state.customUnit == u, onClick = { state = state.copy(customUnit = u) }, label = { Text(u.label) })
+                                        FilterChip(selected = state.customUnit == u, onClick = {
+                                            val w = PassportPresets.toMm(state.customWidth, state.customUnit, state.ppi)
+                                            val h = PassportPresets.toMm(state.customHeight, state.customUnit, state.ppi)
+                                            state = state.copy(customUnit = u, customWidth = PassportPresets.fromMm(w, u, state.ppi),
+                                                customHeight = PassportPresets.fromMm(h, u, state.ppi))
+                                        }, label = { Text(u.label) })
                                     }
                                 }
-                                StudioSlider("Custom Width", state.customWidth, 15f..150f, defaultValue = 35f, formatValue = { "%.1f ${state.customUnit.label}".format(it) }) { state = state.copy(customWidth = it) }
-                                StudioSlider("Custom Height", state.customHeight, 15f..180f, defaultValue = 45f, formatValue = { "%.1f ${state.customUnit.label}".format(it) }) { state = state.copy(customHeight = it) }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = widthText, onValueChange = { text ->
+                                        widthText = text
+                                        text.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.let { state = state.copy(customWidth = it) }
+                                    }, label = { Text("Width (${state.customUnit.label})") }, singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = !validDimensions,
+                                        modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = heightText, onValueChange = { text ->
+                                        heightText = text
+                                        text.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.let { state = state.copy(customHeight = it) }
+                                    }, label = { Text("Height (${state.customUnit.label})") }, singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = !validDimensions,
+                                        modifier = Modifier.weight(1f))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(150, 300, 600).forEach { ppi ->
+                                        FilterChip(selected = state.ppi == ppi, onClick = { state = state.copy(ppi = ppi) }, label = { Text("$ppi PPI") })
+                                    }
+                                }
                             }
                         }
 
@@ -384,9 +450,32 @@ fun PassportStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
+                        enabled = sourceBitmap != null && validDimensions && !isExporting,
                         onClick = {
-                            val bmp = sheetPreview ?: return@OutlinedButton
-                            PrintEngine.launchNativePrint(context, "Kroma ID Sheet", bmp, PrintStudioState(paperId = state.sheetPaperId, fitMode = com.example.model.PrintFitMode.FILL, mattingMm = 0f))
+                            val src = sourceBitmap ?: return@OutlinedButton
+                            val current = state
+                            isExporting = true
+                            scope.launch {
+                                try {
+                                    val sheet = withContext(Dispatchers.IO) {
+                                        val single = PassportEngine.renderSinglePhoto(src, current)
+                                        try {
+                                            val (w, h) = PassportEngine.effectiveSizeMm(current)
+                                            val paper = PrintCatalog.find(current.sheetPaperId)
+                                            val (bitmap, count) = PassportEngine.renderPrintSheet(single, paper.widthMm, paper.heightMm, w, h,
+                                                current.ppi, current.sheetCopies, current.showCutMarks)
+                                            if (count == 0) { bitmap.recycle(); error("ID photo does not fit selected paper") }
+                                            bitmap
+                                        } finally { single.recycle() }
+                                    }
+                                    PrintEngine.launchNativePrint(context, "Kroma ID Sheet", sheet,
+                                        PrintStudioState(paperId = current.sheetPaperId, frameId = current.sheetPaperId,
+                                            fitMode = com.example.model.PrintFitMode.STRETCH, mattingMm = 0f,
+                                            showCutMarks = false, showSafeArea = false))
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { onMessage(e.message ?: "Print sheet failed.") }
+                                finally { isExporting = false }
+                            }
                         },
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
@@ -395,14 +484,39 @@ fun PassportStudioScreen(
                         Text("Print Sheet")
                     }
                     Button(
+                        enabled = sourceBitmap != null && validDimensions && !isExporting,
                         onClick = {
-                            val target = (if (showSheetMode) sheetPreview else renderedBitmap) ?: return@Button
+                            val src = sourceBitmap ?: return@Button
+                            val current = state
+                            val sheetMode = showSheetMode
+                            isExporting = true
                             scope.launch {
-                                val file = withContext(Dispatchers.IO) {
-                                    PassportEngine.exportPassportJpeg(context, "${preset.region}_ID", target, state.targetMaxKb)
-                                }
-                                onMessage("Exported ${file.length() / 1024} KB JPEG (${target.width}×${target.height}px)")
-                                try { MediaExportManager.shareFile(context, file, "image/jpeg") } catch (_: Throwable) {}
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        val single = PassportEngine.renderSinglePhoto(src, current)
+                                        var target = single
+                                        try {
+                                            if (sheetMode) {
+                                                val (w, h) = PassportEngine.effectiveSizeMm(current)
+                                                val paper = PrintCatalog.find(current.sheetPaperId)
+                                                val (sheet, count) = PassportEngine.renderPrintSheet(single, paper.widthMm, paper.heightMm,
+                                                    w, h, current.ppi, current.sheetCopies, current.showCutMarks)
+                                                target = sheet
+                                                check(count > 0) { "ID photo does not fit selected paper" }
+                                            }
+                                            val file = PassportEngine.exportPassportJpeg(context, "${preset.region}_ID", target,
+                                                if (sheetMode) 0 else current.targetMaxKb, ppi = current.ppi)
+                                            Triple(file, target.width, target.height)
+                                        } finally {
+                                            if (target !== single) target.recycle()
+                                            single.recycle()
+                                        }
+                                    }
+                                    onMessage("Exported ${result.first.length() / 1024} KB JPEG (${result.second}×${result.third}px)")
+                                    MediaExportManager.shareFile(context, result.first, "image/jpeg")
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { onMessage(e.message ?: "ID photo export failed.") }
+                                finally { isExporting = false }
                             }
                         },
                         modifier = Modifier.weight(1.3f).height(48.dp).testTag("passport_export_button")

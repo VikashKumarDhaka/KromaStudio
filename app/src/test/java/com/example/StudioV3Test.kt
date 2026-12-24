@@ -196,4 +196,30 @@ class StudioV3Test {
         assertEquals(200f, next.panX, 0.001f)
         assertEquals(0f, next.panY, 0.001f)
     }
+
+    @Test
+    fun customIdUsesExactPixelSizeAndDoesNotClipOversizeSheet() {
+        val source = Bitmap.createBitmap(256, 384, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+        val state = com.example.model.PassportStudioState(presetId = "custom_id",
+            customWidth = 64f, customHeight = 96f, customUnit = com.example.model.DimensionUnit.PX, ppi = 300)
+        val photo = com.example.engine.PassportEngine.renderSinglePhoto(source, state)
+        assertEquals(64, photo.width)
+        assertEquals(96, photo.height)
+        val (sheet, count) = com.example.engine.PassportEngine.renderPrintSheet(photo, 101.6f, 152.4f, 200f, 200f, 150, 4, false)
+        assertEquals(0, count)
+        photo.recycle(); source.recycle(); sheet.recycle()
+    }
+
+    @Test
+    fun collageRectsScaleWithCanvasAndUseSameNormalizedGeometry() {
+        val state = com.example.model.CollageState(templateId = "grid_2x2", captionText = "Caption")
+        val small = com.example.engine.CollageEngine.slotRects(state, 380f, 380f)
+        val large = com.example.engine.CollageEngine.slotRects(state, 1900f, 1900f)
+        assertEquals(4, small.size)
+        assertEquals(4, large.size)
+        for (i in small.indices) {
+            assertEquals(small[i].left * 5f, large[i].left, 0.01f)
+            assertEquals(small[i].bottom * 5f, large[i].bottom, 0.01f)
+        }
+    }
 }

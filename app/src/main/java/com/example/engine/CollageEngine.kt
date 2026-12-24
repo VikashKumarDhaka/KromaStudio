@@ -34,32 +34,54 @@ object CollageEngine {
         } else {
             (longEdgePx * ratio).roundToInt().coerceAtLeast(16) to longEdgePx
         }
-        val scaleFactor = longEdgePx / 380f
-        val marginPx = state.outerMarginDp * scaleFactor
-        val gapPx = state.spacingDp * scaleFactor
-        val radiusPx = state.borderRadiusDp * scaleFactor
-
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
+        try {
+            draw(Canvas(out), state, outW.toFloat(), outH.toFloat(), recycleLoaded = true) { cell, edge ->
+                MediaExportManager.loadWorkingBitmap(context, cell.sourceUri, cell.sampleDrawableName, maxEdge = edge)
+                    ?: error("Cannot open photo in collage cell ${cell.slotIndex + 1}")
+            }
+            return out
+        } catch (e: Exception) {
+            out.recycle()
+            throw e
+        }
+    }
+
+    fun sourceKey(cell: CollageCell): Pair<String, String?> = cell.sourceUri to cell.sampleDrawableName
+
+    fun slotRects(state: CollageState, width: Float, height: Float): List<RectF> {
+        val scale = max(width, height) / 380f
+        val margin = state.outerMarginDp * scale
+        val halfGap = state.spacingDp * scale * 0.5f
+        val innerW = (width - margin * 2f).coerceAtLeast(1f)
+        val innerH = (height - margin * 2f - if (state.captionText.isNotBlank()) 48f * scale else 0f).coerceAtLeast(1f)
+        return CollageTemplates.find(state.templateId).slots.map { slot ->
+            val l = margin + slot.left * innerW + if (slot.left > 0.01f) halfGap else 0f
+            val t = margin + slot.top * innerH + if (slot.top > 0.01f) halfGap else 0f
+            val r = margin + slot.right * innerW - if (slot.right < 0.99f) halfGap else 0f
+            val b = margin + slot.bottom * innerH - if (slot.bottom < 0.99f) halfGap else 0f
+            RectF(l, t, max(l + 1f, r), max(t + 1f, b))
+        }
+    }
+
+    fun drawPreview(canvas: Canvas, state: CollageState, width: Float, height: Float,
+        bitmaps: Map<Pair<String, String?>, Bitmap>) {
+        val save = canvas.save()
+        try {
+            canvas.clipRect(0f, 0f, width, height)
+            draw(canvas, state, width, height, recycleLoaded = false) { cell, _ -> bitmaps[sourceKey(cell)] }
+        } finally { canvas.restoreToCount(save) }
+    }
+
+    private fun draw(canvas: Canvas, state: CollageState, outW: Float, outH: Float,
+        recycleLoaded: Boolean, load: (CollageCell, Int) -> Bitmap?) {
+        val scaleFactor = max(outW, outH) / 380f
+        val marginPx = state.outerMarginDp * scaleFactor
+        val radiusPx = state.borderRadiusDp * scaleFactor
         canvas.drawColor(state.backgroundArgb.toInt())
-
-        val innerLeft = marginPx
-        val innerTop = marginPx
-        val innerW = (outW - marginPx * 2f).coerceAtLeast(100f)
-        val innerH = (outH - marginPx * 2f - if (state.captionText.isNotBlank()) 48f * scaleFactor else 0f).coerceAtLeast(100f)
-
-        val template = CollageTemplates.find(state.templateId)
         val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(42, 42, 52) }
-
-        template.slots.forEachIndexed { idx, slot ->
-            val halfGap = gapPx * 0.5f
-            val l = innerLeft + slot.left * innerW + if (slot.left > 0.01f) halfGap else 0f
-            val t = innerTop + slot.top * innerH + if (slot.top > 0.01f) halfGap else 0f
-            val r = innerLeft + slot.right * innerW - if (slot.right < 0.99f) halfGap else 0f
-            val b = innerTop + slot.bottom * innerH - if (slot.bottom < 0.99f) halfGap else 0f
-            val rect = RectF(l, t, max(l + 20f, r), max(t + 20f, b))
-
+        slotRects(state, outW, outH).forEachIndexed { idx, rect ->
             val path = Path().apply {
                 addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
             }
@@ -77,10 +99,8 @@ object CollageEngine {
 
             val cell: CollageCell? = state.cells.firstOrNull { it.slotIndex == idx }
             if (cell != null && (cell.sourceUri.isNotBlank() || !cell.sampleDrawableName.isNullOrBlank())) {
-                val bmp = MediaExportManager.loadWorkingBitmap(
-                    context, cell.sourceUri, cell.sampleDrawableName,
-                    maxEdge = max(rect.width(), rect.height()).roundToInt().coerceIn(512, 1600)
-                )
+                val edge = (max(rect.width(), rect.height()) * cell.zoom.coerceAtLeast(1f)).roundToInt().coerceIn(512, 3200)
+                val bmp = load(cell, edge)
                 if (bmp != null) {
                     val bw = bmp.width.toFloat()
                     val bh = bmp.height.toFloat()
@@ -92,7 +112,7 @@ object CollageEngine {
                         postTranslate(rect.centerX() + cell.panX * rect.width(), rect.centerY() + cell.panY * rect.height())
                     }
                     canvas.drawBitmap(bmp, matrix, cellPaint)
-                    bmp.recycle()
+                    if (recycleLoaded) bmp.recycle()
                 }
             }
             canvas.restore()
@@ -107,7 +127,6 @@ object CollageEngine {
             }
             canvas.drawText(state.captionText.trim(), outW / 2f, outH - marginPx - 14f * scaleFactor, textPaint)
         }
-        return out
     }
 
     fun exportCollage(context: Context, state: CollageState, asPng: Boolean = false): File {
@@ -115,10 +134,14 @@ object CollageEngine {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val ext = if (asPng) "png" else "jpg"
         val file = File(dir, "kroma_collage_${System.currentTimeMillis()}.$ext")
-        FileOutputStream(file).use { fos ->
-            bmp.compress(if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 94, fos)
-        }
-        bmp.recycle()
-        return file
+        try {
+            FileOutputStream(file).use { fos ->
+                check(bmp.compress(if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 94, fos)) { "Could not encode collage" }
+            }
+            return file
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        } finally { bmp.recycle() }
     }
 }
