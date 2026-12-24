@@ -19,16 +19,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Ensure debug keystore exists
         run: |
@@ -88,12 +88,6 @@ jobs:
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "build_kind=$BUILD_KIND" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KromaStudio-APK
-          path: ${{ steps.meta.outputs.apk_file }}
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -109,3 +103,10 @@ jobs:
           make_latest: "true"
           files: |
             ${{ steps.meta.outputs.apk_file }}
+
+      - name: Write build summary
+        run: |
+          echo "### Kroma Studio APK Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build:** ${{ steps.meta.outputs.build_kind }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Release tag:** \`${{ steps.meta.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Asset:** \`${{ steps.meta.outputs.apk_file }}\` (attached to the GitHub Release — does not use Actions artifact storage quota)" >> "$GITHUB_STEP_SUMMARY"
