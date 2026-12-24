@@ -23,22 +23,25 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -59,10 +63,14 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.DeviceCapabilities
 import com.example.model.ProjectKind
+import com.example.model.StudioDestination
 import com.example.model.StudioProject
 import com.example.model.WorkspaceMode
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.WorkspaceModeToggle
+import com.example.ui.theme.TrackAudioEmerald
+import com.example.ui.theme.TrackCaptionViolet
+import com.example.ui.theme.TrackOverlayCyan
 import com.example.ui.theme.TrackVideoBlue
 
 @Composable
@@ -74,6 +82,7 @@ fun HomeScreen(
     onWorkspaceModeChange: (WorkspaceMode) -> Unit,
     onImportPhotoClick: () -> Unit,
     onImportVideoClick: () -> Unit,
+    onNavigateStudio: (StudioDestination) -> Unit,
     onOpenSamplePhoto: (drawableName: String, title: String) -> Unit,
     onOpenProject: (StudioProject) -> Unit,
     onOpenProjectsTab: () -> Unit,
@@ -85,102 +94,55 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Editorial Darkroom Hero Banner
+        // Restrained, precision studio header bar
         item {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(236.dp)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_studio_hero),
-                    contentDescription = stringResource(R.string.cd_hero_banner),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF0E0E11).copy(alpha = 0.55f),
-                                    Color(0xFF0E0E11).copy(alpha = 0.35f),
-                                    MaterialTheme.colorScheme.background
-                                )
-                            )
-                        )
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_kroma_studio_fg),
-                                contentDescription = stringResource(R.string.cd_app_logo),
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            )
-                            Text(
-                                text = "KROMA",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color(0xFFECECF1)
-                            )
-                        }
-                        WorkspaceModeToggle(mode = workspaceMode, onModeChange = onWorkspaceModeChange)
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StudioBadge(text = "OFFLINE · WATERMARK-FREE", color = MaterialTheme.colorScheme.primary)
-                        Text(
-                            text = "Photo & Video\nMastering Suite",
-                            style = MaterialTheme.typography.displayLarge.copy(fontSize = MaterialTheme.typography.headlineLarge.fontSize),
-                            color = Color(0xFFF5F5F8)
-                        )
-                        Text(
-                            text = "Non-destructive layers, RGB curves, multi-track timeline & Media3 export.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFC2C2CE)
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_kroma_studio_fg),
+                        contentDescription = stringResource(R.string.cd_app_logo),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                    )
+                    Column {
+                        Text("KROMA STUDIO", style = MaterialTheme.typography.titleMedium)
+                        Text("Offline Multimedia Suite", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                WorkspaceModeToggle(mode = workspaceMode, onModeChange = onWorkspaceModeChange)
             }
         }
 
-        // Crash Recovery Banner (only if autosaved dirty session exists)
+        // Crash Recovery Banner (only when dirty draft exists)
         if (crashRecoveryProject != null) {
             item {
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(Icons.Default.Restore, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Recover Unsaved Session", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text(crashRecoveryProject.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                            Text("Recover Draft", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(crashRecoveryProject.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f))
                         }
                         TextButton(onClick = onDismissRecovery) { Text("Dismiss") }
                         Button(onClick = onRestoreRecovery, modifier = Modifier.testTag("restore_recovery_button")) { Text("Resume") }
@@ -189,94 +151,60 @@ fun HomeScreen(
             }
         }
 
-        // Primary Workspace Launchers (Photo Picker zero-permission import)
+        // Primary Editing Launchers (2-column compact precision tiles)
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(142.dp)
-                        .clickable(onClick = onImportPhotoClick)
-                        .testTag("home_import_photo_card")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        }
-                        Column {
-                            Text("Photo Studio", style = MaterialTheme.typography.titleMedium)
-                            Text("Import JPG, PNG, WebP, DNG", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, TrackVideoBlue.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(142.dp)
-                        .clickable(onClick = onImportVideoClick)
-                        .testTag("home_import_video_card")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.MovieCreation, contentDescription = null, tint = TrackVideoBlue)
-                        }
-                        Column {
-                            Text("Video Studio", style = MaterialTheme.typography.titleMedium)
-                            Text("Import MP4, MOV, MKV, WebM", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Create & Edit", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StudioTile(
+                        title = "Photo Studio",
+                        subtitle = "RAW, Curves, HSL, Layers",
+                        icon = Icons.Default.PhotoLibrary,
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = onImportPhotoClick,
+                        modifier = Modifier.weight(1f).testTag("home_import_photo_card")
+                    )
+                    StudioTile(
+                        title = "Video Studio",
+                        subtitle = "Timeline, LUT, SRT, EQ",
+                        icon = Icons.Default.MovieCreation,
+                        accent = TrackVideoBlue,
+                        onClick = onImportVideoClick,
+                        modifier = Modifier.weight(1f).testTag("home_import_video_card")
+                    )
                 }
             }
         }
 
-        // Quick-Start Sample Studio Plates
+        // Specialized Photo & Print Tools (3-column compact grid)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Studio Reference Plates",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Imaging & Print", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactToolTile("Passport / ID", Icons.Default.Badge, MaterialTheme.colorScheme.primary, { onNavigateStudio(StudioDestination.PASSPORT_STUDIO) }, Modifier.weight(1f).testTag("home_passport_tile"))
+                    CompactToolTile("Collage", Icons.Default.GridView, TrackOverlayCyan, { onNavigateStudio(StudioDestination.COLLAGE_STUDIO) }, Modifier.weight(1f).testTag("home_collage_tile"))
+                    CompactToolTile("Print & PDF", Icons.Default.Print, TrackCaptionViolet, { onNavigateStudio(StudioDestination.PRINT_STUDIO) }, Modifier.weight(1f).testTag("home_print_tile"))
+                }
+            }
+        }
+
+        // Playback & Audio Conversion Tools (3-column compact grid)
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Players & Conversion", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CompactToolTile("Video Player", Icons.Default.PlayCircle, TrackVideoBlue, { onNavigateStudio(StudioDestination.VIDEO_PLAYER) }, Modifier.weight(1f).testTag("home_video_player_tile"))
+                    CompactToolTile("Audio Player", Icons.Default.Headphones, TrackAudioEmerald, { onNavigateStudio(StudioDestination.AUDIO_PLAYER) }, Modifier.weight(1f).testTag("home_audio_player_tile"))
+                    CompactToolTile("Extract Audio", Icons.Default.AudioFile, MaterialTheme.colorScheme.primary, { onNavigateStudio(StudioDestination.AUDIO_EXTRACTOR) }, Modifier.weight(1f).testTag("home_extractor_tile"))
+                }
+            }
+        }
+
+        // Quick Reference Plates
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Reference Plates", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SamplePlateCard(
                         drawableRes = R.drawable.img_sample_editorial,
                         title = "Coastal HDR",
@@ -287,7 +215,7 @@ fun HomeScreen(
                     SamplePlateCard(
                         drawableRes = R.drawable.img_sample_portrait,
                         title = "Studio Portrait",
-                        subtitle = "Skin & Grade",
+                        subtitle = "ID & Retouch",
                         onClick = { onOpenSamplePhoto("img_sample_portrait", "Portrait Study Plate") },
                         modifier = Modifier.weight(1f).testTag("sample_portrait_card")
                     )
@@ -297,17 +225,15 @@ fun HomeScreen(
 
         // Recent Projects Strip
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Recent Projects", style = MaterialTheme.typography.titleMedium)
+                    Text("Recent Projects", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = onOpenProjectsTab) {
-                        Text("View all (${projects.size})")
+                        Text("Library (${projects.size})")
                     }
                 }
                 if (projects.isEmpty()) {
@@ -315,12 +241,12 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(24.dp),
+                            .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("No saved projects yet", style = MaterialTheme.typography.bodyMedium)
                         }
@@ -328,7 +254,7 @@ fun HomeScreen(
                 } else {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(projects.take(8), key = { it.id }) { proj ->
                             RecentProjectCard(project = proj, onClick = { onOpenProject(proj) })
@@ -338,35 +264,80 @@ fun HomeScreen(
             }
         }
 
-        // Live Device Engine Capabilities Strip
+        // Compact Hardware Diagnostics Strip
         item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("Hardware Engine Diagnostics", style = MaterialTheme.typography.titleSmall)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Device Engine", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.weight(1f))
+                        Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
+                        Text("Offline · No Watermark", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        DiagnosticStat("Max Video", "${capabilities.maxVideoWidth}×${capabilities.maxVideoHeight}")
-                        DiagnosticStat("HEVC / HDR", if (capabilities.supportsHevcEncode) (if (capabilities.supportsHdr) "10-bit HDR" else "8-bit HEVC") else "H.264")
-                        DiagnosticStat("Storage", "%.1f GB".format(capabilities.availableStorageGb))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
-                        Text(
-                            "100% local on-device processing · No subscriptions · Zero watermarks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        DiagnosticStat("Video Max", "${capabilities.maxVideoWidth}×${capabilities.maxVideoHeight}")
+                        DiagnosticStat("Codecs", if (capabilities.supportsHevcEncode) (if (capabilities.supportsHdr) "HEVC HDR" else "HEVC / AVC") else "H.264")
+                        DiagnosticStat("Free Space", "%.1f GB".format(capabilities.availableStorageGb))
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StudioTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        modifier = modifier.height(92.dp).clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactToolTile(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.height(74.dp).clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(8.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(title, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -380,31 +351,16 @@ private fun SamplePlateCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .aspectRatio(1.35f)
-            .clickable(onClick = onClick)
+        modifier = modifier.aspectRatio(1.45f).clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Image(
-                painter = painterResource(drawableRes),
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
-            )
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            ) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Image(painterResource(drawableRes), contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)))))
+            Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1)
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color(0xFFD0D0DC))
             }
         }
@@ -412,51 +368,23 @@ private fun SamplePlateCard(
 }
 
 @Composable
-private fun RecentProjectCard(
-    project: StudioProject,
-    onClick: () -> Unit
-) {
+private fun RecentProjectCard(project: StudioProject, onClick: () -> Unit) {
     val context = LocalContext.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .width(164.dp)
-            .clickable(onClick = onClick)
-            .testTag("recent_project_${project.id}")
+        modifier = Modifier.width(152.dp).clickable(onClick = onClick)
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(102.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            ) {
-                val resId = project.sampleDrawableName?.let {
-                    context.resources.getIdentifier(it, "drawable", context.packageName)
-                } ?: 0
+            Box(modifier = Modifier.fillMaxWidth().height(88.dp).background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+                val resId = project.sampleDrawableName?.let { context.resources.getIdentifier(it, "drawable", context.packageName) } ?: 0
                 if (resId != 0) {
-                    Image(
-                        painter = painterResource(resId),
-                        contentDescription = project.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Image(painterResource(resId), contentDescription = project.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else if (project.sourceUri.isNotBlank()) {
-                    AsyncImage(
-                        model = project.sourceUri,
-                        contentDescription = project.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    AsyncImage(model = project.sourceUri, contentDescription = project.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
-                    Icon(
-                        imageVector = if (project.kind == ProjectKind.VIDEO) Icons.Default.Videocam else Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    Icon(if (project.kind == ProjectKind.VIDEO) Icons.Default.Videocam else Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.Center))
                 }
                 StudioBadge(
                     text = project.kind.label.uppercase(),
@@ -464,7 +392,7 @@ private fun RecentProjectCard(
                     modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                 )
             }
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.padding(8.dp)) {
                 Text(project.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(project.formatTag, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

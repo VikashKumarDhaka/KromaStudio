@@ -118,6 +118,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val db = StudioDatabase.getInstance(application)
     val repository = StudioRepository(db.studioDao())
     val preferences = StudioPreferences(application)
+    private var playbackControllerInitialized = false
+    val playbackController by lazy {
+        playbackControllerInitialized = true
+        com.example.engine.UnifiedPlaybackController(application)
+    }
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -158,6 +163,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             seedSampleProjectsIfEmpty()
         }
         initTts(application)
+        viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                if (playbackControllerInitialized && playbackController.state.value.sleepTimerRemainingSec > 0) {
+                    playbackController.tickSleepTimerOneSecond()
+                }
+            }
+        }
     }
 
     private fun initTts(app: Application) {
@@ -1157,6 +1170,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        if (playbackControllerInitialized) {
+            try { playbackController.release() } catch (_: Throwable) {}
+        }
         try { tts?.shutdown() } catch (_: Throwable) {}
         try { voiceRecorder?.release() } catch (_: Throwable) {}
     }

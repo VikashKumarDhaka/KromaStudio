@@ -7,27 +7,38 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -41,21 +52,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.model.ProjectKind
+import com.example.model.PlaybackMode
 import com.example.model.StudioDestination
 import com.example.ui.StudioViewModel
 import com.example.ui.components.ExportSheet
+import com.example.ui.screens.AudioExtractorScreen
+import com.example.ui.screens.AudioPlayerScreen
+import com.example.ui.screens.CollageStudioScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.PassportStudioScreen
 import com.example.ui.screens.PhotoEditorScreen
+import com.example.ui.screens.PrintStudioScreen
 import com.example.ui.screens.ProjectsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoEditorScreen
+import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.theme.KromaStudioTheme
+import com.example.ui.theme.TrackAudioEmerald
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,6 +98,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
     val customPresets by vm.customPresets.collectAsStateWithLifecycle()
     val exportLogs by vm.exportLogs.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val playbackState by vm.playbackController.state.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -89,7 +110,14 @@ private fun KromaStudioApp(vm: StudioViewModel) {
         }
     }
 
-    // Zero-permission Android Photo Picker launchers (Play Policy compliant)
+    LaunchedEffect(playbackState.errorMessage) {
+        val err = playbackState.errorMessage
+        if (!err.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(err)
+            vm.playbackController.clearError()
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.importPhotoUri(uri)
     }
@@ -100,8 +128,11 @@ private fun KromaStudioApp(vm: StudioViewModel) {
         if (uri != null) vm.appendVideoClipUri(uri)
     }
 
-    val isFullScreenEditor = uiState.destination == StudioDestination.PHOTO_EDITOR ||
-        uiState.destination == StudioDestination.VIDEO_EDITOR
+    val isFullScreenWorkspace = uiState.destination !in listOf(
+        StudioDestination.HOME,
+        StudioDestination.PROJECTS,
+        StudioDestination.SETTINGS
+    )
 
     val navItems = listOf(
         Triple(StudioDestination.HOME, "Studio", Pair(Icons.Filled.Home, Icons.Outlined.Home)),
@@ -110,60 +141,95 @@ private fun KromaStudioApp(vm: StudioViewModel) {
     )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 600.dp && !isFullScreenEditor
+        val useNavRail = maxWidth >= 600.dp && !isFullScreenWorkspace
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!isFullScreenEditor && !useNavRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp
-                    ) {
-                        navItems.forEach { (dest, label, icons) ->
-                            val selected = uiState.destination == dest
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { vm.navigateTo(dest) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) icons.first else icons.second,
-                                        contentDescription = label
+                if (!isFullScreenWorkspace) {
+                    Column {
+                        // Persistent coordinated mini-player bar when media is loaded
+                        if (playbackState.hasActiveMedia && playbackState.currentTrack != null) {
+                            val t = playbackState.currentTrack!!
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .clickable {
+                                        vm.navigateTo(
+                                            if (playbackState.mode == PlaybackMode.VIDEO && t.isVideo) StudioDestination.VIDEO_PLAYER
+                                            else StudioDestination.AUDIO_PLAYER
+                                        )
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .testTag("persistent_mini_player"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    if (t.isVideo && playbackState.mode == PlaybackMode.AUDIO_ONLY) Icons.Default.Headphones else Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = TrackAudioEmerald,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (t.isVideo && playbackState.mode == PlaybackMode.AUDIO_ONLY) "Play as Audio" else t.artist,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
-                            )
+                                }
+                                IconButton(onClick = { vm.playbackController.togglePlayPause() }) {
+                                    Icon(
+                                        if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = TrackAudioEmerald
+                                    )
+                                }
+                            }
                         }
-                        NavigationBarItem(
-                            selected = false,
-                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            icon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Open Photo") },
-                            label = { Text("Photo") },
-                            modifier = Modifier.testTag("nav_import_photo")
-                        )
-                        NavigationBarItem(
-                            selected = false,
-                            onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                            icon = { Icon(Icons.Outlined.MovieCreation, contentDescription = "Open Video") },
-                            label = { Text("Video") },
-                            modifier = Modifier.testTag("nav_import_video")
-                        )
+
+                        if (!useNavRail) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                navItems.forEach { (dest, label, icons) ->
+                                    val selected = uiState.destination == dest
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { vm.navigateTo(dest) },
+                                        icon = { Icon(if (selected) icons.first else icons.second, contentDescription = label) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
+                                    )
+                                }
+                                NavigationBarItem(
+                                    selected = false,
+                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    icon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Open Photo") },
+                                    label = { Text("Photo") },
+                                    modifier = Modifier.testTag("nav_import_photo")
+                                )
+                                NavigationBarItem(
+                                    selected = false,
+                                    onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                    icon = { Icon(Icons.Outlined.MovieCreation, contentDescription = "Open Video") },
+                                    label = { Text("Video") },
+                                    modifier = Modifier.testTag("nav_import_video")
+                                )
+                            }
+                        }
                     }
                 }
             }
         ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (useNavRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxHeight()) {
                         navItems.forEach { (dest, label, icons) ->
                             val selected = uiState.destination == dest
                             NavigationRailItem(
@@ -196,12 +262,9 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             workspaceMode = uiState.workspaceMode,
                             crashRecoveryProject = uiState.crashRecoveryProject,
                             onWorkspaceModeChange = vm::setWorkspaceMode,
-                            onImportPhotoClick = {
-                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            onImportVideoClick = {
-                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                            },
+                            onImportPhotoClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onImportVideoClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                            onNavigateStudio = vm::navigateTo,
                             onOpenSamplePhoto = vm::openSamplePhoto,
                             onOpenProject = vm::openProject,
                             onOpenProjectsTab = { vm.navigateTo(StudioDestination.PROJECTS) },
@@ -243,9 +306,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             uiState = uiState,
                             onBack = { vm.navigateTo(StudioDestination.HOME) },
                             onWorkspaceModeChange = vm::setWorkspaceMode,
-                            onAddClipClick = {
-                                appendClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                            },
+                            onAddClipClick = { appendClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                             onSelectClip = vm::selectClip,
                             onSeek = vm::seekPlayhead,
                             onTogglePlay = vm::togglePlayPause,
@@ -269,6 +330,42 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             onRedo = vm::redoVideo,
                             onOpenExport = { vm.openExportSheet(isVideo = true) },
                             onStatusMessage = vm::postMessage
+                        )
+
+                        StudioDestination.PASSPORT_STUDIO -> PassportStudioScreen(
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.COLLAGE_STUDIO -> CollageStudioScreen(
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.PRINT_STUDIO -> PrintStudioScreen(
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.VIDEO_PLAYER -> VideoPlayerScreen(
+                            controller = vm.playbackController,
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onSwitchToAudioPlayer = { vm.navigateTo(StudioDestination.AUDIO_PLAYER) },
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.AUDIO_PLAYER -> AudioPlayerScreen(
+                            controller = vm.playbackController,
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onSwitchToVideoPlayer = { vm.navigateTo(StudioDestination.VIDEO_PLAYER) },
+                            onMessage = vm::postMessage
+                        )
+
+                        StudioDestination.AUDIO_EXTRACTOR -> AudioExtractorScreen(
+                            controller = vm.playbackController,
+                            onBack = { vm.navigateTo(StudioDestination.HOME) },
+                            onOpenAudioPlayer = { vm.navigateTo(StudioDestination.AUDIO_PLAYER) },
+                            onMessage = vm::postMessage
                         )
 
                         StudioDestination.PROJECTS -> ProjectsScreen(

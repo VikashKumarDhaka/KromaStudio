@@ -6,6 +6,12 @@ enum class StudioDestination {
     HOME,
     PHOTO_EDITOR,
     VIDEO_EDITOR,
+    PASSPORT_STUDIO,
+    COLLAGE_STUDIO,
+    PRINT_STUDIO,
+    VIDEO_PLAYER,
+    AUDIO_PLAYER,
+    AUDIO_EXTRACTOR,
     PROJECTS,
     SETTINGS
 }

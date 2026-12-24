@@ -4,6 +4,9 @@
 
     <!-- Optional runtime permission for voiceover recording & speech-to-text captions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Install-time permissions for optional HTTP/HLS/DASH streaming and background audio playback -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
@@ -20,9 +23,10 @@
         android:theme="@style/Theme.KromaStudio">
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.KromaStudio"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
