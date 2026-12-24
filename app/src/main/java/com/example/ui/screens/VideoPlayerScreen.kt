@@ -232,6 +232,7 @@ fun VideoPlayerScreen(
     // Cleanly restore orientation, brightness, and system bars on exit
     DisposableEffect(Unit) {
         onDispose {
+            controller.cancelScrub()
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { w ->
                 val attrs = w.attributes
@@ -242,13 +243,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Authoritative position poller (paused automatically while scrubbing inside controller)
-    LaunchedEffect(Unit) {
-        while (true) {
-            controller.pollPositionAndAbLoop()
-            delay(200)
-        }
-    }
 
     LaunchedEffect(showControls, state.isPlaying, state.isScrubbing, showQueueSheet) {
         if (showControls && state.isPlaying && !isLocked && !state.isScrubbing && !showQueueSheet) {
@@ -645,6 +639,7 @@ fun VideoPlayerScreen(
                                 Slider(
                                     value = displayedPosMs.toFloat().coerceIn(0f, durFloat),
                                     valueRange = 0f..durFloat,
+                                    enabled = state.durationMs > 0L && state.techInfo.isSeekable,
                                     onValueChange = { v ->
                                         if (!state.isScrubbing) controller.beginScrub(v.toLong())
                                         else controller.updateScrubPreview(v.toLong())

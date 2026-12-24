@@ -50,7 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +72,6 @@ import com.example.model.formatDurationShort
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.StudioSlider
 import com.example.ui.theme.TrackAudioEmerald
-import kotlinx.coroutines.delay
 import java.util.UUID
 
 @Composable
@@ -109,11 +108,8 @@ fun AudioPlayerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            controller.pollPositionAndAbLoop()
-            delay(300)
-        }
+    DisposableEffect(controller) {
+        onDispose { controller.cancelScrub() }
     }
 
     val track = state.currentTrack
@@ -221,13 +217,15 @@ fun AudioPlayerScreen(
             }
 
             Slider(
-                value = state.positionMs.toFloat().coerceIn(0f, state.durationMs.coerceAtLeast(1L).toFloat()),
+                value = state.displayedPositionMs.toFloat().coerceIn(0f, state.durationMs.coerceAtLeast(1L).toFloat()),
                 valueRange = 0f..state.durationMs.coerceAtLeast(1L).toFloat(),
-                onValueChange = { controller.seekTo(it.toLong()) },
+                enabled = state.durationMs > 0L && state.techInfo.isSeekable,
+                onValueChange = { controller.updateScrubPreview(it.toLong()) },
+                onValueChangeFinished = { controller.commitScrubSeek() },
                 colors = SliderDefaults.colors(thumbColor = TrackAudioEmerald, activeTrackColor = TrackAudioEmerald)
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDurationShort(state.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(formatDurationShort(state.displayedPositionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     if (state.sleepTimerRemainingSec > 0) "Sleep ${state.sleepTimerRemainingSec / 60}:${"%02d".format(state.sleepTimerRemainingSec % 60)}"
                     else formatDurationShort(state.durationMs),

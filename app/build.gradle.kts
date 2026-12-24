@@ -18,6 +18,7 @@ android {
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
+    manifestPlaceholders["kromaLabel"] = "@string/app_name"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -50,6 +51,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Review builds install alongside the real app; main/release identity is unchanged.
+      if (providers.gradleProperty("kromaReviewBuild").orNull == "true") {
+        applicationIdSuffix = ".review"
+        manifestPlaceholders["kromaLabel"] = "KromaStudio Review"
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

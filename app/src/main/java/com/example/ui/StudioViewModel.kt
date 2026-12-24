@@ -131,6 +131,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 controller.state.collect { _playbackState.value = it }
             }
+            // One lifecycle-owned poller, including mini-player and off-screen playback.
+            viewModelScope.launch {
+                while (true) {
+                    delay(200L)
+                    controller.pollPositionAndAbLoop()
+                }
+            }
         }
     }
 

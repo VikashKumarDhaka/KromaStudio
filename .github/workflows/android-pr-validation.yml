@@ -36,8 +36,15 @@ jobs:
           fi
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build isolated review APK
+        run: ./gradlew :app:assembleDebug -PkromaReviewBuild=true --no-daemon
+      - name: Verify isolated application ID
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)"
+          "$aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > review-apk-info.txt
+          grep -F "package: name='com.aistudio.kromastudio.xrkmpz.review'" review-apk-info.txt
+          grep -F "application-label:'KromaStudio Review'" review-apk-info.txt
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:

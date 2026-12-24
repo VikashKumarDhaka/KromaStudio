@@ -47,7 +47,7 @@ data class PlaybackUiState(
     val mode: PlaybackMode = PlaybackMode.AUDIO_ONLY,
     val orientationMode: PlayerOrientationMode = PlayerOrientationMode.AUTO_VIDEO,
     val seekIntervalSec: Int = 10,
-    val exactSeekEnabled: Boolean = false,
+    val exactSeekEnabled: Boolean = true,
     val speed: Float = 1f,
     val pitch: Float = 1f,
     val repeatMode: RepeatModeOption = RepeatModeOption.OFF,
@@ -80,7 +80,7 @@ data class PlaybackUiState(
  * Authoritative, persistent single-engine Media3 ExoPlayer controller.
  *
  * Key guarantees:
- * - Hardware-first decoding with automatic software decoder fallback (`setEnableDecoderFallback(true)`).
+ * - Hardware-first decoding with available decoder fallback (`setEnableDecoderFallback(true)`).
  * - Coalesced scrubbing: intermediate drag updates never flood ExoPlayer; seeks commit cleanly once finalized.
  * - Never clamps seeks to 0..1ms when duration is still probing or unset (`SeekPolicy`).
  * - Protects `lastValidPositionMs` against transient 0ms resets during seeks or recovery.
@@ -109,7 +109,7 @@ class UnifiedPlaybackController(context: Context) {
         .setHandleAudioBecomingNoisy(true)
         .build()
         .apply {
-            setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            setSeekParameters(SeekParameters.EXACT)
         }
 
     private var mediaSession: MediaSession? = null
@@ -117,11 +117,18 @@ class UnifiedPlaybackController(context: Context) {
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
-    @Volatile private var lastValidPositionMs: Long = 0L
-    @Volatile private var pendingSeekTargetMs: Long? = null
-    @Volatile private var pendingSeekAtElapsedMs: Long = 0L
-    @Volatile private var lastTrackUri: String? = null
-    @Volatile private var recoveryAttempts: Int = 0
+    private val positions = PlaybackPositionTracker()
+    private val lastValidPositionMs: Long get() = positions.confirmedMs
+    private val pendingSeekTargetMs: Long? get() = positions.pending?.targetMs
+    private var activeTrack: MediaTrackItem? = null
+    private var mediaGeneration = 0L
+    private var resumeAfterSeek = false
+    private var initialResume = false
+    private var endedHandled = false
+    private var recoveryAttempts = 0
+    private var shuffleOrder = emptyList<String>()
+    private var lastPersistedMs: Long? = null
+
     @Volatile private var onPositionPersisted: ((MediaTrackItem, Long) -> Unit)? = null
 
     private fun ensureMediaSession() {
@@ -141,67 +148,26 @@ class UnifiedPlaybackController(context: Context) {
     init {
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isActiveMedia()) return
                 _state.update { it.copy(isPlaying = isPlaying) }
                 DiagnosticLogger.v("Playback", "isPlaying", "isPlaying=$isPlaying pos=$lastValidPositionMs")
                 if (!isPlaying) persistCurrentPosition()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                val rawDur = exoPlayer.duration
-                val validDur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else _state.value.durationMs
-                val seekable = runCatching { exoPlayer.isCurrentMediaItemSeekable }.getOrDefault(true)
-                val stateName = when (playbackState) {
-                    Player.STATE_IDLE -> "IDLE"
-                    Player.STATE_BUFFERING -> "BUFFERING"
-                    Player.STATE_READY -> "READY"
-                    Player.STATE_ENDED -> "ENDED"
-                    else -> "UNKNOWN($playbackState)"
-                }
-
+                if (!isActiveMedia()) return
+                val validDur = getAuthoritativeDurationMs()
+                val seekable = exoPlayer.isCurrentMediaItemSeekable
                 _state.update {
                     it.copy(
                         durationMs = validDur,
-                        isBuffering = playbackState == Player.STATE_BUFFERING,
+                        isBuffering = playbackState == Player.STATE_BUFFERING || positions.pending != null,
                         techInfo = it.techInfo.copy(isSeekable = seekable)
                     )
                 }
-
-                if (playbackState == Player.STATE_READY) {
-                    recoveryAttempts = 0
-                    val actual = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    pendingSeekTargetMs?.let { req ->
-                        val drift = abs(actual - req)
-                        DiagnosticLogger.d(
-                            "Playback",
-                            "seekSettled",
-                            "Seek settled (drift=${drift}ms)",
-                            seekTelemetry = "req=${req}ms actual=${actual}ms dur=${validDur}ms seekable=$seekable"
-                        )
-                        if (SeekPolicy.isTransientResetToZero(actual, lastValidPositionMs, req)) {
-                            DiagnosticLogger.warn(
-                                "Playback",
-                                "seekResetDetected",
-                                "Decoder transiently reported 0ms after seeking to ${req}ms; preserving target",
-                                errorCode = "SEEK_TRANSIENT_ZERO",
-                                seekTelemetry = "prev=${lastValidPositionMs}ms req=${req}ms actual=${actual}ms dur=${validDur}ms",
-                                playbackState = stateName
-                            )
-                        } else {
-                            lastValidPositionMs = actual
-                            _state.update { it.copy(positionMs = actual) }
-                            pendingSeekTargetMs = null
-                        }
-                    } ?: run {
-                        if (actual > 0L || lastValidPositionMs == 0L) {
-                            lastValidPositionMs = actual
-                            if (!_state.value.isScrubbing) {
-                                _state.update { it.copy(positionMs = actual) }
-                            }
-                        }
-                    }
-                    DiagnosticLogger.v("Playback", "state", "STATE_READY dur=${validDur}ms seekable=$seekable")
-                } else if (playbackState == Player.STATE_ENDED) {
-                    handleEnded()
+                if (playbackState != Player.STATE_ENDED) endedHandled = false
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                    processPlayerPosition()
                 }
             }
 
@@ -210,6 +176,7 @@ class UnifiedPlaybackController(context: Context) {
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
+                if (!isActiveMedia() || newPosition.mediaItem?.mediaId != positions.mediaKey) return
                 val reasonName = when (reason) {
                     Player.DISCONTINUITY_REASON_SEEK -> "SEEK"
                     Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT -> "SEEK_ADJUST"
@@ -235,6 +202,7 @@ class UnifiedPlaybackController(context: Context) {
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (!isActiveMedia()) return
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     _state.update {
                         it.copy(
@@ -248,6 +216,7 @@ class UnifiedPlaybackController(context: Context) {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                if (!isActiveMedia()) return
                 val audioOptions = mutableListOf<AudioTrackOption>()
                 var vCodec = _state.value.techInfo.videoCodec
                 var aCodec = _state.value.techInfo.audioCodec
@@ -316,7 +285,9 @@ class UnifiedPlaybackController(context: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (!isActiveMedia()) return
                 val resumePos = lastValidPositionMs.coerceAtLeast(0L)
+                val shouldResume = if (positions.pending != null) resumeAfterSeek else exoPlayer.playWhenReady
                 DiagnosticLogger.error(
                     module = "Playback",
                     op = "onPlayerError",
@@ -343,9 +314,12 @@ class UnifiedPlaybackController(context: Context) {
                         )
                     }
                     try {
+                        resumeAfterSeek = shouldResume
+                        initialResume = false
+                        positions.request(resumePos, SystemClock.elapsedRealtime())
+                        exoPlayer.playWhenReady = false
+                        issuePendingSeek(forceExact = true)
                         exoPlayer.prepare()
-                        if (resumePos > 500L) exoPlayer.seekTo(resumePos)
-                        exoPlayer.playWhenReady = true
                         DiagnosticLogger.info("Playback", "recovery", "Recovery attempt #$recoveryAttempts preserving ${resumePos}ms")
                         return
                     } catch (t: Throwable) {
@@ -353,7 +327,8 @@ class UnifiedPlaybackController(context: Context) {
                     }
                 }
 
-                pendingSeekTargetMs = null
+                positions.fail()
+                resumeAfterSeek = false
                 _state.update {
                     it.copy(
                         errorMessage = "Playback error (${error.errorCodeName}): ${error.localizedMessage ?: "Unsupported or inaccessible media"}",
@@ -380,82 +355,160 @@ class UnifiedPlaybackController(context: Context) {
     }
 
     fun setQueueAndPlay(queue: List<MediaTrackItem>, startIndex: Int, mode: PlaybackMode) {
-        if (queue.isEmpty()) return
-        val safeIdx = startIndex.coerceIn(0, queue.lastIndex)
-        val track = queue[safeIdx]
-        _state.update {
-            it.copy(
-                queue = queue,
-                currentIndex = safeIdx,
-                mode = mode,
-                abLoopStartMs = null,
-                abLoopEndMs = null,
-                errorMessage = null
-            )
-        }
-        loadCurrentTrack(track, mode, forceReload = true)
+        val requested = queue.getOrNull(startIndex.coerceIn(0, queue.lastIndex.coerceAtLeast(0))) ?: return
+        persistCurrentPosition()
+        val unique = mergeKnownPositions(queue.distinctBy { it.uri })
+        val index = unique.indexOfFirst { it.uri == requested.uri }
+        if (index < 0) return
+        shuffleOrder = PlaybackQueuePolicy.shuffleOrder(unique, requested.uri)
+        selectTrack(unique, index, mode)
     }
 
     fun playTrack(track: MediaTrackItem, mode: PlaybackMode, replaceQueue: Boolean = false) {
-        val curQueue = _state.value.queue.toMutableList()
-        val idx = if (replaceQueue || curQueue.isEmpty()) {
-            curQueue.clear()
-            curQueue.add(track)
-            0
+        persistCurrentPosition()
+        val previous = _state.value.queue
+        val canonical = previous.firstOrNull { it.uri == track.uri } ?: track
+        val queue = if (replaceQueue || previous.isEmpty()) listOf(canonical)
+            else if (previous.any { it.uri == canonical.uri }) previous else previous + canonical
+        val index = queue.indexOfFirst { it.uri == canonical.uri }
+        if (index < 0) return
+        if (activeTrack?.uri == canonical.uri && isActiveMedia() && exoPlayer.playbackState != Player.STATE_IDLE) {
+            _state.update { it.copy(queue = queue, currentIndex = index, errorMessage = null) }
+            shuffleOrder = PlaybackQueuePolicy.reconcileOrder(queue, shuffleOrder)
+            switchMode(if (canonical.isVideo) mode else PlaybackMode.AUDIO_ONLY)
+            if (positions.pending != null) resumeAfterSeek = true
+            else if (positions.blocked || exoPlayer.playbackState == Player.STATE_ENDED) togglePlayPause()
+            else exoPlayer.play()
         } else {
-            val found = curQueue.indexOfFirst { it.id == track.id || it.uri == track.uri }
-            if (found >= 0) found else { curQueue.add(track); curQueue.lastIndex }
+            selectTrack(queue, index, mode)
         }
-        val sameMedia = lastTrackUri == track.uri && _state.value.currentIndex == idx
+    }
+
+    private fun mergeKnownPositions(queue: List<MediaTrackItem>): List<MediaTrackItem> {
+        val known = _state.value.queue.associateBy { it.uri }
+        return queue.map { item -> known[item.uri]?.let { item.copy(lastPositionMs = it.lastPositionMs) } ?: item }
+    }
+
+    private fun isActiveMedia(): Boolean =
+        positions.mediaKey != null && exoPlayer.currentMediaItem?.mediaId == positions.mediaKey
+
+    /** Persist outgoing media before this function is called. Only this function loads a new item. */
+    private fun selectTrack(queue: List<MediaTrackItem>, index: Int, requestedMode: PlaybackMode, autoPlay: Boolean = true) {
+        val track = queue.getOrNull(index) ?: return
+        val mode = if (track.isVideo) requestedMode else PlaybackMode.AUDIO_ONLY
+        val saved = track.lastPositionMs.coerceAtLeast(0L)
+        val resume = if (track.durationMs > 0L && saved >= track.durationMs - 250L) 0L else saved
+        val mediaKey = "kroma-" + (++mediaGeneration)
+        activeTrack = track
+        positions.bind(mediaKey, resume, SystemClock.elapsedRealtime())
+        initialResume = resume > 0L
+        lastPersistedMs = null
+        resumeAfterSeek = autoPlay
+        recoveryAttempts = 0
+        endedHandled = false
+        shuffleOrder = PlaybackQueuePolicy.reconcileOrder(queue, shuffleOrder)
         _state.update {
             it.copy(
-                queue = curQueue,
-                currentIndex = idx,
-                mode = mode,
-                abLoopStartMs = null,
-                abLoopEndMs = null,
-                errorMessage = null
+                queue = queue, currentIndex = index, mode = mode,
+                positionMs = resume, bufferedPositionMs = 0L, durationMs = track.durationMs.coerceAtLeast(0L),
+                isPlaying = false, isBuffering = true, isScrubbing = false, scrubPreviewMs = resume,
+                abLoopStartMs = null, abLoopEndMs = null, audioTracks = emptyList(),
+                subtitleCues = emptyList(), lyrics = emptyList(), techInfo = MediaTechnicalInfo(),
+                recoveryAttemptCount = 0, errorMessage = null
             )
         }
-        if (sameMedia && exoPlayer.playbackState != Player.STATE_IDLE) {
-            switchMode(mode)
-        } else {
-            loadCurrentTrack(track, mode, forceReload = true)
+        try {
+            ensureMediaSession()
+            exoPlayer.playWhenReady = false
+            val item = MediaItem.Builder()
+                .setUri(Uri.parse(track.uri))
+                .setMediaId(mediaKey)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist).build())
+                .build()
+            exoPlayer.setSeekParameters(preferredSeekParameters())
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, mode == PlaybackMode.AUDIO_ONLY)
+                .build()
+            exoPlayer.setMediaItem(item, resume)
+            exoPlayer.prepare()
+            exoPlayer.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
+            if (positions.pending == null) exoPlayer.playWhenReady = autoPlay
+            DiagnosticLogger.info("Playback", "loadTrack", "Loading media mode=" + mode.name + " resume=" + resume + "ms")
+        } catch (t: Throwable) {
+            positions.fail()
+            resumeAfterSeek = false
+            exoPlayer.pause()
+            DiagnosticLogger.error("Playback", "loadTrackFailed", "Could not open media: " + t.message, throwable = t)
+            _state.update { it.copy(errorMessage = "Could not open media: " + t.localizedMessage, isBuffering = false) }
         }
     }
 
     fun playNextInQueue(track: MediaTrackItem) {
-        val cur = _state.value.queue.toMutableList()
-        if (cur.isEmpty()) {
+        val st = _state.value
+        val current = st.currentTrack
+        if (current == null) {
             playTrack(track, if (track.isVideo) PlaybackMode.VIDEO else PlaybackMode.AUDIO_ONLY)
             return
         }
-        val insertIdx = (_state.value.currentIndex + 1).coerceIn(0, cur.size)
-        cur.add(insertIdx, track)
-        _state.update { it.copy(queue = cur) }
+        if (track.uri == current.uri) return
+        val list = st.queue.filterNot { it.uri == track.uri }.toMutableList()
+        val canonical = st.queue.firstOrNull { it.uri == track.uri } ?: track
+        val index = list.indexOfFirst { it.uri == current.uri }
+        list.add(index + 1, canonical)
+        _state.update { it.copy(queue = list, currentIndex = index) }
+        shuffleOrder = PlaybackQueuePolicy.reconcileOrder(list, shuffleOrder)
+        if (st.shuffleEnabled) {
+            val order = shuffleOrder.filterNot { it == track.uri }.toMutableList()
+            order.add(order.indexOf(current.uri) + 1, track.uri)
+            shuffleOrder = order
+        }
     }
 
     fun enqueue(track: MediaTrackItem) {
-        val cur = _state.value.queue
-        if (cur.none { it.uri == track.uri }) {
-            _state.update { it.copy(queue = cur + track) }
-            if (_state.value.currentIndex < 0) {
-                playTrack(track, if (track.isVideo) PlaybackMode.VIDEO else PlaybackMode.AUDIO_ONLY)
-            }
+        val st = _state.value
+        if (st.queue.any { it.uri == track.uri }) return
+        if (st.currentIndex < 0) {
+            playTrack(track, if (track.isVideo) PlaybackMode.VIDEO else PlaybackMode.AUDIO_ONLY)
+        } else {
+            val list = st.queue + track
+            _state.update { it.copy(queue = list) }
+            shuffleOrder = PlaybackQueuePolicy.reconcileOrder(list, shuffleOrder)
         }
     }
 
     fun removeFromQueue(trackId: String) {
-        val cur = _state.value.queue.filterNot { it.id == trackId }
-        val newIdx = _state.value.currentIndex.coerceAtMost(cur.lastIndex)
-        _state.update { it.copy(queue = cur, currentIndex = newIdx) }
+        val st = _state.value
+        val current = st.currentTrack
+        if (current?.id == trackId) persistCurrentPosition()
+        val updated = _state.value.queue.filterNot { it.id == trackId }
+        if (updated.size == st.queue.size) return
+        shuffleOrder = PlaybackQueuePolicy.reconcileOrder(updated, shuffleOrder)
+        val currentIndex = updated.indexOfFirst { it.uri == current?.uri }
+        if (currentIndex >= 0) {
+            _state.update { it.copy(queue = updated, currentIndex = currentIndex) }
+        } else if (updated.isEmpty()) {
+            activeTrack = null
+            positions.clear()
+            resumeAfterSeek = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _state.update {
+                it.copy(queue = emptyList(), currentIndex = -1, positionMs = 0L, durationMs = 0L,
+                    bufferedPositionMs = 0L, isPlaying = false, isBuffering = false, isScrubbing = false,
+                    abLoopStartMs = null, abLoopEndMs = null, techInfo = MediaTechnicalInfo(),
+                    audioTracks = emptyList(), subtitleCues = emptyList(), lyrics = emptyList(), errorMessage = null)
+            }
+        } else {
+            val wasPlaying = if (positions.pending != null) resumeAfterSeek else exoPlayer.playWhenReady
+            selectTrack(updated, st.currentIndex.coerceIn(0, updated.lastIndex), st.mode, wasPlaying)
+        }
     }
 
     fun jumpToQueueIndex(index: Int) {
+        if (_state.value.queue.getOrNull(index) == null) return
+        persistCurrentPosition()
         val st = _state.value
-        val track = st.queue.getOrNull(index) ?: return
-        _state.update { it.copy(currentIndex = index, errorMessage = null) }
-        loadCurrentTrack(track, if (track.isVideo) st.mode else PlaybackMode.AUDIO_ONLY, forceReload = true)
+        selectTrack(st.queue, index, st.mode)
     }
 
     fun toggleFavorite(trackId: String) {
@@ -486,73 +539,17 @@ class UnifiedPlaybackController(context: Context) {
     fun switchMode(newMode: PlaybackMode) {
         val track = _state.value.currentTrack ?: return
         if (!track.isVideo && newMode == PlaybackMode.VIDEO) return
-        val pos = maxOf(lastValidPositionMs, exoPlayer.currentPosition.coerceAtLeast(0L))
+        val pos = pendingSeekTargetMs ?: lastValidPositionMs
         _state.update { it.copy(mode = newMode, positionMs = pos) }
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, newMode == PlaybackMode.AUDIO_ONLY)
             .build()
         // Only seek if player actually drifted during track toggle
-        if (abs(exoPlayer.currentPosition - pos) > 500L && pos > 0L) {
+        if (positions.pending == null && !positions.blocked && abs(exoPlayer.currentPosition - pos) > 500L && pos > 0L) {
             seekTo(pos)
         }
         DiagnosticLogger.info("Playback", "switchMode", "Switched mode=${newMode.name} at ${pos}ms")
-    }
-
-    private fun loadCurrentTrack(track: MediaTrackItem, mode: PlaybackMode, forceReload: Boolean) {
-        if (!forceReload && lastTrackUri == track.uri && exoPlayer.playbackState != Player.STATE_IDLE) {
-            return
-        }
-        persistCurrentPosition()
-        try {
-            ensureMediaSession()
-            lastTrackUri = track.uri
-            recoveryAttempts = 0
-            pendingSeekTargetMs = null
-            lastValidPositionMs = track.lastPositionMs.coerceAtLeast(0L)
-
-            val item = MediaItem.Builder()
-                .setUri(Uri.parse(track.uri))
-                .setMediaId(track.id)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(track.title)
-                        .setArtist(track.artist)
-                        .build()
-                )
-                .build()
-
-            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, mode == PlaybackMode.AUDIO_ONLY)
-                .build()
-
-            _state.update {
-                it.copy(
-                    positionMs = lastValidPositionMs,
-                    bufferedPositionMs = 0L,
-                    durationMs = track.durationMs.coerceAtLeast(0L),
-                    isBuffering = true,
-                    audioTracks = emptyList(),
-                    techInfo = MediaTechnicalInfo()
-                )
-            }
-
-            exoPlayer.setMediaItem(item, if (track.lastPositionMs > 1500L) track.lastPositionMs else C.TIME_UNSET)
-            exoPlayer.prepare()
-            exoPlayer.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
-            exoPlayer.playWhenReady = true
-
-            DiagnosticLogger.info(
-                "Playback",
-                "loadTrack",
-                "Loading '${track.title}' mode=${mode.name} resume=${track.lastPositionMs}ms",
-                mediaInfo = track.uri
-            )
-        } catch (t: Throwable) {
-            DiagnosticLogger.error("Playback", "loadTrackFailed", "Could not open media: ${t.message}", throwable = t, mediaInfo = track.uri)
-            _state.update { it.copy(errorMessage = "Could not open media: ${t.localizedMessage}", isBuffering = false) }
-        }
     }
 
     // --- Authoritative Scrubbing & Seek Pipeline ---
@@ -569,6 +566,7 @@ class UnifiedPlaybackController(context: Context) {
     }
 
     fun commitScrubSeek() {
+        if (!_state.value.isScrubbing) return
         val target = _state.value.scrubPreviewMs
         _state.update { it.copy(isScrubbing = false) }
         seekTo(target)
@@ -578,70 +576,62 @@ class UnifiedPlaybackController(context: Context) {
         _state.update { it.copy(isScrubbing = false, scrubPreviewMs = lastValidPositionMs) }
     }
 
-    fun seekTo(ms: Long) {
+    private fun preferredSeekParameters(): SeekParameters =
+        if (_state.value.exactSeekEnabled) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC
+
+    private fun issuePendingSeek(forceExact: Boolean) {
+        val pending = positions.pending ?: return
+        exoPlayer.setSeekParameters(if (forceExact) SeekParameters.EXACT else preferredSeekParameters())
+        exoPlayer.seekTo(pending.targetMs)
+    }
+
+    fun seekTo(ms: Long) = seekToInternal(ms, forceExact = false)
+
+    private fun seekToInternal(ms: Long, forceExact: Boolean) {
+        if (!isActiveMedia()) return
         val prev = lastValidPositionMs
         val dur = getAuthoritativeDurationMs()
-        val seekable = runCatching { exoPlayer.isCurrentMediaItemSeekable }.getOrDefault(true)
-        val safeTarget = SeekPolicy.resolveSafeTargetMs(
-            requestedMs = ms,
-            knownDurationMs = dur,
-            isSeekable = seekable,
-            fallbackPositionMs = prev
-        )
-
+        val safeTarget = SeekPolicy.resolveSafeTargetMs(ms, dur, exoPlayer.isCurrentMediaItemSeekable, prev)
         if (safeTarget == null) {
-            DiagnosticLogger.warn(
-                "Playback",
-                "seekBlocked",
-                "Current media/stream reports non-seekable; preserving current position",
-                errorCode = "MEDIA_NOT_SEEKABLE",
-                seekTelemetry = "prev=${prev}ms req=${ms}ms dur=${dur}ms"
-            )
-            _state.update { it.copy(errorMessage = "This stream does not support seeking.") }
+            DiagnosticLogger.warn("Playback", "seekBlocked", "Media is not currently seekable",
+                errorCode = "MEDIA_NOT_SEEKABLE", seekTelemetry = "prev=" + prev + " req=" + ms + " dur=" + dur)
+            _state.update { it.copy(isScrubbing = false, errorMessage = "This media is not currently seekable.") }
             return
         }
-
-        pendingSeekTargetMs = safeTarget
-        pendingSeekAtElapsedMs = SystemClock.elapsedRealtime()
-        lastValidPositionMs = safeTarget
-
-        exoPlayer.seekTo(safeTarget)
-        _state.update {
-            it.copy(
-                positionMs = safeTarget,
-                durationMs = if (dur > 0L) dur else it.durationMs
-            )
+        if (positions.pending == null) resumeAfterSeek = exoPlayer.playWhenReady
+        initialResume = false
+        positions.request(safeTarget, SystemClock.elapsedRealtime())
+        endedHandled = false
+        // Do not let a bad seek audibly/visibly restart playback before it settles.
+        exoPlayer.playWhenReady = false
+        _state.update { it.copy(positionMs = safeTarget, isScrubbing = false, isBuffering = true, errorMessage = null) }
+        try {
+            issuePendingSeek(forceExact)
+            DiagnosticLogger.d("Playback", "seekRequested", "Seek requested; awaiting READY sample",
+                seekTelemetry = "prev=" + prev + " req=" + ms + " target=" + safeTarget)
+        } catch (t: Exception) {
+            positions.fail()
+            resumeAfterSeek = false
+            _state.update { it.copy(positionMs = prev, isBuffering = false, errorMessage = "Seeking failed. Playback paused.") }
+            DiagnosticLogger.error("Playback", "seekFailed", "Seek command failed", throwable = t)
         }
-
-        DiagnosticLogger.d(
-            "Playback",
-            "seekTo",
-            "Committed seek ${prev}ms -> ${safeTarget}ms",
-            seekTelemetry = "prev=${prev}ms req=${ms}ms clamped=${safeTarget}ms dur=${dur}ms exact=${_state.value.exactSeekEnabled}"
-        )
     }
 
     fun stepRelative(deltaMs: Long) {
-        val base = pendingSeekTargetMs ?: lastValidPositionMs.takeIf { it > 0L } ?: exoPlayer.currentPosition.coerceAtLeast(0L)
-        seekTo(base + deltaMs)
+        seekTo((pendingSeekTargetMs ?: lastValidPositionMs) + deltaMs)
     }
 
     fun frameStep(forward: Boolean) {
         val fps = _state.value.techInfo.fps.takeIf { it in 10f..240f } ?: 30f
         val frameMs = (1000f / fps).toLong().coerceAtLeast(16L)
-        exoPlayer.pause()
-        val prev = exoPlayer.seekParameters
-        exoPlayer.setSeekParameters(SeekParameters.EXACT)
-        stepRelative(if (forward) frameMs else -frameMs)
-        exoPlayer.setSeekParameters(if (_state.value.exactSeekEnabled) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
-        if (!_state.value.exactSeekEnabled && prev == SeekParameters.EXACT) {
-            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        }
+        pause()
+        val delta = if (forward) frameMs else -frameMs
+        seekToInternal((pendingSeekTargetMs ?: lastValidPositionMs) + delta, forceExact = true)
     }
 
     fun setExactSeekEnabled(enabled: Boolean) {
-        exoPlayer.setSeekParameters(if (enabled) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
         _state.update { it.copy(exactSeekEnabled = enabled) }
+        if (positions.pending == null) exoPlayer.setSeekParameters(preferredSeekParameters())
     }
 
     fun setSeekIntervalSec(sec: Int) {
@@ -662,45 +652,45 @@ class UnifiedPlaybackController(context: Context) {
     }
 
     fun togglePlayPause() {
-        if (exoPlayer.playbackState == Player.STATE_ENDED) {
-            seekTo(0L)
-            exoPlayer.play()
-        } else if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
+        if (!isActiveMedia()) return
+        if (positions.pending != null) {
+            resumeAfterSeek = !resumeAfterSeek
+        } else if (positions.blocked || exoPlayer.playbackState == Player.STATE_ENDED) {
+            val target = if (exoPlayer.playbackState == Player.STATE_ENDED && !positions.blocked) 0L else lastValidPositionMs
+            seekTo(target)
+            if (positions.pending != null) resumeAfterSeek = true
+        } else if (exoPlayer.playWhenReady) {
+            pause()
         } else {
             exoPlayer.play()
         }
     }
 
     fun pause() {
+        resumeAfterSeek = false
         exoPlayer.pause()
         persistCurrentPosition()
     }
 
     fun nextTrack() {
         val st = _state.value
-        if (st.queue.isEmpty()) return
-        val nextIdx = if (st.shuffleEnabled && st.queue.size > 1) {
-            ((st.currentIndex + 1 + (System.currentTimeMillis() % (st.queue.size - 1)).toInt()) % st.queue.size)
-        } else {
-            (st.currentIndex + 1) % st.queue.size
-        }
-        val track = st.queue[nextIdx]
-        _state.update { it.copy(currentIndex = nextIdx) }
-        loadCurrentTrack(track, if (track.isVideo) st.mode else PlaybackMode.AUDIO_ONLY, forceReload = true)
+        val index = PlaybackQueuePolicy.adjacentIndex(st.queue, st.currentIndex, true,
+            st.repeatMode == RepeatModeOption.ALL, shuffleOrder.takeIf { st.shuffleEnabled }) ?: return
+        if (index == st.currentIndex) {
+            seekTo(0L)
+            if (positions.pending != null) resumeAfterSeek = true
+        } else jumpToQueueIndex(index)
     }
 
     fun previousTrack() {
         val st = _state.value
-        if (st.queue.isEmpty()) return
-        if (lastValidPositionMs > 3500L) {
+        if ((pendingSeekTargetMs ?: lastValidPositionMs) > 3500L) {
             seekTo(0L)
             return
         }
-        val prevIdx = if (st.currentIndex <= 0) st.queue.lastIndex else st.currentIndex - 1
-        val track = st.queue[prevIdx]
-        _state.update { it.copy(currentIndex = prevIdx) }
-        loadCurrentTrack(track, if (track.isVideo) st.mode else PlaybackMode.AUDIO_ONLY, forceReload = true)
+        val index = PlaybackQueuePolicy.adjacentIndex(st.queue, st.currentIndex, false,
+            st.repeatMode == RepeatModeOption.ALL, shuffleOrder.takeIf { st.shuffleEnabled }) ?: return
+        if (index != st.currentIndex) jumpToQueueIndex(index) else seekTo(0L)
     }
 
     fun setSpeedAndPitch(speed: Float, pitch: Float = _state.value.pitch) {
@@ -719,12 +709,14 @@ class UnifiedPlaybackController(context: Context) {
         exoPlayer.repeatMode = when (next) {
             RepeatModeOption.OFF -> Player.REPEAT_MODE_OFF
             RepeatModeOption.ONE -> Player.REPEAT_MODE_ONE
-            RepeatModeOption.ALL -> Player.REPEAT_MODE_ALL
+            RepeatModeOption.ALL -> Player.REPEAT_MODE_OFF // app owns the queue; ExoPlayer has one item
         }
         _state.update { it.copy(repeatMode = next) }
     }
 
     fun toggleShuffle() {
+        val st = _state.value
+        if (!st.shuffleEnabled) shuffleOrder = PlaybackQueuePolicy.shuffleOrder(st.queue, st.currentTrack?.uri)
         _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
     }
 
@@ -748,41 +740,101 @@ class UnifiedPlaybackController(context: Context) {
         if (rem <= 0) return
         val next = rem - 1
         _state.update { it.copy(sleepTimerRemainingSec = next) }
-        if (next == 0) exoPlayer.pause()
+        if (next == 0) pause()
+    }
+
+    private fun retryPendingSeek(): Boolean = try {
+        issuePendingSeek(forceExact = true)
+        true
+    } catch (t: Exception) {
+        positions.fail()
+        resumeAfterSeek = false
+        exoPlayer.pause()
+        _state.update { it.copy(positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            isBuffering = false, errorMessage = "Seek recovery failed. Playback paused.") }
+        DiagnosticLogger.error("Playback", "seekRecoveryFailed", "Unable to issue recovery seek", throwable = t)
+        false
+    }
+
+    private fun processPlayerPosition() {
+        if (!isActiveMedia()) return
+        val ready = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_ENDED
+        val actual = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val before = positions.pending
+        if (initialResume && before != null && ready && !exoPlayer.isCurrentMediaItemSeekable) {
+            // A live/non-seekable stream cannot restore a saved position. Explain the fallback.
+            initialResume = false
+            positions.acceptAvailableStart(actual)
+            _state.update { it.copy(positionMs = actual, isBuffering = false,
+                errorMessage = "This stream cannot resume at a saved position; using the available start.") }
+            DiagnosticLogger.warn("Playback", "resumeUnavailable", "Non-seekable stream started at available position",
+                errorCode = "RESUME_NOT_SEEKABLE")
+            exoPlayer.playWhenReady = resumeAfterSeek
+            return
+        }
+        val decision = positions.observe(exoPlayer.currentMediaItem?.mediaId, ready, actual, SystemClock.elapsedRealtime())
+        when (decision) {
+            PlaybackPositionTracker.Decision.RETRY_EXACT -> {
+                DiagnosticLogger.warn("Playback", "seekRetry", "Requested seek did not settle; retrying exact",
+                    errorCode = "SEEK_RETRY", seekTelemetry = "target=" + before?.targetMs + " actual=" + actual)
+                retryPendingSeek()
+            }
+            PlaybackPositionTracker.Decision.RESTORE -> {
+                resumeAfterSeek = false
+                exoPlayer.pause()
+                DiagnosticLogger.warn("Playback", "seekRestore", "Restoring last confirmed position",
+                    errorCode = "SEEK_RESTORE", seekTelemetry = "target=" + before?.targetMs + " actual=" + actual + " restore=" + lastValidPositionMs)
+                if (retryPendingSeek()) _state.update { it.copy(positionMs = lastValidPositionMs) }
+            }
+            PlaybackPositionTracker.Decision.FAILED -> {
+                resumeAfterSeek = false
+                exoPlayer.pause()
+                DiagnosticLogger.warn("Playback", "seekFailed", "Could not restore previous position; playback paused", errorCode = "SEEK_RESTORE_FAILED")
+                _state.update { it.copy(positionMs = actual, isBuffering = false, errorMessage = "Seeking failed; playback paused. Choose a new position or reopen the file.") }
+            }
+            PlaybackPositionTracker.Decision.SETTLED -> {
+                recoveryAttempts = 0
+                initialResume = false
+                exoPlayer.setSeekParameters(preferredSeekParameters())
+                val restored = before?.phase == PlaybackPositionTracker.Phase.RESTORE
+                DiagnosticLogger.d("Playback", "seekSettled", "Player position settled",
+                    seekTelemetry = "target=" + before?.targetMs + " actual=" + actual)
+                _state.update {
+                    it.copy(positionMs = actual, isBuffering = false, recoveryAttemptCount = 0,
+                        errorMessage = if (restored) "Seek failed; restored previous position and paused." else null)
+                }
+                if (!restored && exoPlayer.playbackState != Player.STATE_ENDED) exoPlayer.playWhenReady = resumeAfterSeek
+                if (restored || !resumeAfterSeek) persistCurrentPosition()
+            }
+            PlaybackPositionTracker.Decision.UPDATED -> {
+                if (!_state.value.isScrubbing) _state.update { it.copy(positionMs = lastValidPositionMs) }
+            }
+            PlaybackPositionTracker.Decision.IGNORE -> Unit
+        }
+        if (exoPlayer.playbackState == Player.STATE_ENDED && positions.pending == null && !positions.blocked && !endedHandled) {
+            endedHandled = true
+            handleEnded()
+        }
     }
 
     fun pollPositionAndAbLoop() {
+        if (!isActiveMedia()) return
+        processPlayerPosition()
+        if (!isActiveMedia()) return
         val st = _state.value
-        if (st.isScrubbing) return // Never overwrite slider while user is actively scrubbing!
-
         val dur = getAuthoritativeDurationMs()
         val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-        val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-
-        // Guard against stale/transient 0ms reads immediately after issuing a seek
-        val pending = pendingSeekTargetMs
-        val elapsedSinceSeek = SystemClock.elapsedRealtime() - pendingSeekAtElapsedMs
-        val resolvedPos = if (pending != null && elapsedSinceSeek < 1200L && abs(rawPos - pending) > 900L) {
-            pending
-        } else {
-            if (pending != null && elapsedSinceSeek >= 1200L) pendingSeekTargetMs = null
-            if (!SeekPolicy.isTransientResetToZero(rawPos, lastValidPositionMs, pending)) {
-                lastValidPositionMs = rawPos
-            }
-            lastValidPositionMs
-        }
-
-        if (st.abLoopStartMs != null && st.abLoopEndMs != null && resolvedPos >= st.abLoopEndMs) {
+        if (!st.isScrubbing && positions.pending == null && !positions.blocked &&
+            exoPlayer.playbackState == Player.STATE_READY && st.abLoopStartMs != null &&
+            st.abLoopEndMs != null && lastValidPositionMs >= st.abLoopEndMs) {
             seekTo(st.abLoopStartMs)
         }
-
         _state.update {
-            it.copy(
-                positionMs = resolvedPos,
-                bufferedPositionMs = if (dur > 0L) buf.coerceAtMost(dur) else buf,
+            it.copy(bufferedPositionMs = if (dur > 0L) buf.coerceAtMost(dur) else buf,
                 durationMs = if (dur > 0L) dur else it.durationMs,
-                isPlaying = exoPlayer.isPlaying
-            )
+                isPlaying = exoPlayer.isPlaying,
+                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING || positions.pending != null,
+                techInfo = it.techInfo.copy(isSeekable = exoPlayer.isCurrentMediaItemSeekable))
         }
     }
 
@@ -842,18 +894,27 @@ class UnifiedPlaybackController(context: Context) {
     }
 
     private fun persistCurrentPosition() {
-        val cur = _state.value.currentTrack ?: return
-        val pos = lastValidPositionMs.coerceAtLeast(0L)
-        if (pos > 0L) onPositionPersisted?.invoke(cur, pos)
+        val track = activeTrack ?: return
+        if (!isActiveMedia() || !positions.hasObserved) return
+        val pos = if (exoPlayer.playbackState == Player.STATE_ENDED && positions.pending == null && !positions.blocked) 0L else lastValidPositionMs.coerceAtLeast(0L)
+        if (lastPersistedMs == pos) return
+        lastPersistedMs = pos
+        _state.update { it.copy(queue = PlaybackQueuePolicy.savePosition(it.queue, track.uri, pos)) }
+        onPositionPersisted?.invoke(track.copy(lastPositionMs = pos), pos)
     }
 
     private fun handleEnded() {
         val st = _state.value
         persistCurrentPosition()
-        if (st.queue.size > 1 && st.repeatMode != RepeatModeOption.ONE) {
-            if (st.currentIndex < st.queue.lastIndex || st.repeatMode == RepeatModeOption.ALL) {
-                nextTrack()
-            }
+        if (st.repeatMode == RepeatModeOption.ONE) return // native single-item repeat
+        if (!exoPlayer.playWhenReady && !resumeAfterSeek) return
+        if (st.repeatMode == RepeatModeOption.ALL && st.queue.size == 1) {
+            seekTo(0L)
+            if (positions.pending != null) resumeAfterSeek = true
+        } else {
+            val next = PlaybackQueuePolicy.adjacentIndex(st.queue, st.currentIndex, true,
+                st.repeatMode == RepeatModeOption.ALL, shuffleOrder.takeIf { st.shuffleEnabled })
+            if (next != null && next != st.currentIndex) jumpToQueueIndex(next)
         }
     }
 
