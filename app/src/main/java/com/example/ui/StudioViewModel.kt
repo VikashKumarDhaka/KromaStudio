@@ -1179,12 +1179,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Export Sheet ---
 
     fun openExportSheet(isVideo: Boolean) {
+        if (_uiState.value.exportState.isExporting) {
+            _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = true)) }
+            return
+        }
         _uiState.update {
             it.copy(
                 exportState = ExportUiState(
                     isVisible = true,
                     config = it.exportState.config.copy(
                         isVideo = isVideo,
+                        colorSpace = if (!isVideo) com.example.model.ColorSpaceOption.SRGB else if (it.exportState.config.hdrEnabled) com.example.model.ColorSpaceOption.BT2020_HDR else com.example.model.ColorSpaceOption.BT709,
                         preserveTransparency = it.photoState.removeBackground && it.photoState.bgReplacementColorArgb == 0L
                     ),
                     outcome = null
@@ -1194,10 +1199,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeExportSheet() {
-        _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = false, isExporting = false)) }
+        _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = false)) }
     }
 
     fun updateExportConfig(block: (ExportConfig) -> ExportConfig) {
+        if (_uiState.value.exportState.isExporting) return
         _uiState.update {
             it.copy(exportState = it.exportState.copy(config = block(it.exportState.config), outcome = null))
         }
@@ -1205,39 +1211,52 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runExport() {
         val app = getApplication<Application>()
-        val proj = _uiState.value.activeProject ?: return
-        val cfg = _uiState.value.exportState.config
-        if (_uiState.value.exportState.isExporting) return
+        val snapshot = _uiState.value
+        val proj = snapshot.activeProject ?: return
+        val cfg = snapshot.exportState.config
+        if (snapshot.exportState.isExporting) return
+        _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
-            val outcome = if (cfg.isVideo) {
-                MediaExportManager.exportVideo(app, proj.title, _uiState.value.videoState, cfg) { p ->
-                    _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+            var outcome: ExportOutcome? = null
+            try {
+                val completed = if (cfg.isVideo) {
+                    MediaExportManager.exportVideo(app, proj.title, snapshot.videoState, cfg) { p ->
+                        _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                    }
+                } else {
+                    MediaExportManager.exportPhoto(app, proj.title, proj.sourceUri, proj.sampleDrawableName, snapshot.photoState, cfg) { p ->
+                        _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                    }
                 }
-            } else {
-                MediaExportManager.exportPhoto(app, proj.title, proj.sourceUri, proj.sampleDrawableName, _uiState.value.photoState, cfg) { p ->
-                    _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                outcome = completed
+                if (completed.success) {
+                    try {
+                        repository.recordExport(
+                            projectId = proj.id,
+                            projectTitle = proj.title,
+                            formatLabel = completed.mimeType.ifBlank { completed.outputFile?.extension?.uppercase() ?: "Export" },
+                            sizeBytes = completed.sizeBytes,
+                            outputPath = completed.outputFile?.absolutePath ?: ""
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.example.engine.DiagnosticLogger.warn("Export", "record", "Export history update failed: " + e.javaClass.simpleName)
+                    }
+                } else {
+                    com.example.engine.DiagnosticLogger.warn("Export", "render", "Export did not complete")
                 }
-            }
-            if (outcome.success) {
-                repository.clearRecoveryFlag(proj.id)
-                repository.recordExport(
-                    projectId = proj.id,
-                    projectTitle = proj.title,
-                    formatLabel = if (cfg.isVideo) {
-                        when {
-                            cfg.exportGif -> "GIF"
-                            cfg.exportAudioOnly -> "M4A Audio"
-                            else -> "${cfg.resolution.badge} ${cfg.codec.label}"
-                        }
-                    } else cfg.photoFormat.label,
-                    sizeBytes = outcome.sizeBytes,
-                    outputPath = outcome.outputFile?.absolutePath ?: ""
-                )
-            }
-            _uiState.update {
-                it.copy(exportState = it.exportState.copy(isExporting = false, progress = if (outcome.success) 1f else 0f, outcome = outcome))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                outcome = ExportOutcome(false, message = "Export failed: ${e.localizedMessage ?: "Unknown error"}")
+                com.example.engine.DiagnosticLogger.warn("Export", "render", "Export failed: " + e.javaClass.simpleName)
+            } finally {
+                val result = outcome
+                _uiState.update {
+                    it.copy(exportState = it.exportState.copy(isExporting = false, progress = if (result?.success == true) 1f else 0f, outcome = result))
+                }
             }
         }
     }

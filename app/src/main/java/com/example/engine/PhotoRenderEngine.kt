@@ -159,19 +159,27 @@ object PhotoRenderEngine {
         source: Bitmap,
         state: PhotoEditState,
         applyOverlays: Boolean = true,
-        isExport: Boolean = false
+        isExport: Boolean = false,
+        maxOutputEdge: Int? = null
     ): Bitmap {
         var working = source.copy(Bitmap.Config.ARGB_8888, true)
 
         // 1. Optional crop, rotate, flip, perspective keystone
         working = applyTransform(working, state)
 
-        // 2. Optional 2x offline bicubic upscale on export
-        if (isExport && state.upscale2x && working.width * working.height < 16_000_000) {
-            val scaled = Bitmap.createScaledBitmap(working, working.width * 2, working.height * 2, true)
-            if (scaled !== working) {
-                working.recycle()
-                working = scaled
+        // 2. Optional filtered upscale, bounded by the requested output maximum.
+        if (isExport && state.upscale2x) {
+            val (width, height) = PhotoOutputGeometry.fitWithin(working.width * 2, working.height * 2, maxOutputEdge ?: Int.MAX_VALUE)
+            if (width > working.width || height > working.height) {
+                if (width.toLong() * height > 32_000_000L) {
+                    working.recycle()
+                    error("Upscale exceeds the current 32 MP processing limit; choose a smaller output size")
+                }
+                val scaled = Bitmap.createScaledBitmap(working, width, height, true)
+                if (scaled !== working) {
+                    working.recycle()
+                    working = scaled
+                }
             }
         }
 

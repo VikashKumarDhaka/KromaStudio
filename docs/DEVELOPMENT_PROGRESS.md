@@ -9,7 +9,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A audio conversion candidate, CI pending. Further photo/video timeline/effects and export correctness work remains. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B photo export candidate, CI pending. Video timeline/effects and export correctness still remain. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
@@ -58,6 +58,13 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - WAV decoding reads actual decoder PCM format, slices decoded buffers at frame boundaries, supports PCM16 and float-to-PCM16, rejects unsupported/changing formats, bounds RIFF size, checks cancellation and stalled decoders. Peak normalization now measures the actual trimmed signal; gain and sample-level fades run in a bounded-memory second pass, preserving channel alignment. Silence remains silence; gain above unity may clip.
 - Four pure regression tests cover unknown duration, sub-buffer trim, normalization/clipping and fade endpoints. Real AAC/MP3/FLAC/Opus and multichannel fixtures on physical devices remain necessary; WAV is 16-bit and does not promise universal codec support.
 - References: [MediaExtractor](https://developer.android.com/reference/android/media/MediaExtractor), [MediaCodec](https://developer.android.com/reference/android/media/MediaCodec).
+
+## Stage 5B — photo output and export integrity
+- Normalize all eight EXIF orientations (including mirrored cameras), disable density scaling on source decode, constrain decoded and final bitmap edges without unintended upscaling, and use explicit sRGB decoding where supported. Preserve transparency via PNG/WebP; JPEG flattens against white. Display P3 output was not implemented by the existing renderer and is now explicitly marked unavailable rather than silently ignored.
+- Bound optional 2x filtered upscaling by requested maximum and refuse oversize upscale; validate encoder return and nonempty file, unique filenames, deterministic bitmap cleanup and honest actual dimensions/gallery result. On failed MediaStore writes, remove only the newly created incomplete row; keep original media untouched.
+- Export uses an immutable snapshot of active project and configuration; dismissing the sheet no longer clears the in-flight flag (which previously allowed duplicate concurrent jobs). Preserve project recovery flags, record actual MIME rather than requested format, and log export failures without storing file paths.
+- Three geometry regression tests cover exact max edge, appropriate sampling, all eight EXIF mappings. Pixel-level fixture tests, memory profiling and wide-gamut implementation still remain.
+- References: [ExifInterface](https://developer.android.com/reference/androidx/exifinterface/media/ExifInterface), [BitmapFactory.Options](https://developer.android.com/reference/android/graphics/BitmapFactory.Options), [shared media](https://developer.android.com/training/data-storage/shared/media).
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

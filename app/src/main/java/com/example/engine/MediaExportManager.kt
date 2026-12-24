@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.Matrix
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -39,7 +43,10 @@ import com.example.model.PhotoFormat
 import com.example.model.SubtitleCue
 import com.example.model.VideoCodecOption
 import com.example.model.VideoProjectState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -88,64 +95,61 @@ object MediaExportManager {
         maxEdge: Int = 1280
     ): Bitmap? {
         return try {
-            if (!sampleDrawableName.isNullOrBlank()) {
-                val resId = context.resources.getIdentifier(sampleDrawableName, "drawable", context.packageName)
-                if (resId == 0) return null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeResource(context.resources, resId, bounds)
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                BitmapFactory.decodeResource(context.resources, resId, opts)
-            } else {
-                val uri = Uri.parse(sourceUri)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, bounds)
-                }
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, opts)
-                } ?: return null
-
-                val rotation = try {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                            else -> 0f
-                        }
-                    } ?: 0f
-                } catch (_: Throwable) {
-                    0f
-                }
-
-                if (rotation != 0f) {
-                    val m = android.graphics.Matrix().apply { postRotate(rotation) }
-                    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
-                    if (rotated !== raw) raw.recycle()
-                    rotated
-                } else {
-                    raw
-                }
+            require(maxEdge > 0)
+            val resource = sampleDrawableName?.takeIf { it.isNotBlank() }?.let {
+                context.resources.getIdentifier(it, "drawable", context.packageName)
             }
-        } catch (_: Throwable) {
+            if (resource == 0) return null
+            val uri = if (resource == null) Uri.parse(sourceUri) else null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true; inScaled = false }
+            if (resource != null) BitmapFactory.decodeResource(context.resources, resource, bounds)
+            else context.contentResolver.openInputStream(requireNotNull(uri))?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth < 1 || bounds.outHeight < 1) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = PhotoOutputGeometry.sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inScaled = false
+                if (Build.VERSION.SDK_INT >= 26) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            }
+            var raw = if (resource != null) BitmapFactory.decodeResource(context.resources, resource, opts)
+            else context.contentResolver.openInputStream(requireNotNull(uri))?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            raw ?: return null
+            try {
+                // First constrain the decoded bitmap to the requested maximum edge.
+                val (width, height) = PhotoOutputGeometry.fitWithin(raw.width, raw.height, maxEdge)
+                if (width != raw.width || height != raw.height) {
+                    val scaled = Bitmap.createScaledBitmap(raw, width, height, true)
+                    if (scaled !== raw) raw.recycle()
+                    raw = scaled
+                }
+                val orientation = if (uri == null) ExifInterface.ORIENTATION_NORMAL else try {
+                    context.contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+                        ?: ExifInterface.ORIENTATION_NORMAL
+                } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+                val transform = PhotoOutputGeometry.exifTransform(orientation)
+                if (transform.first || transform.second != 0) {
+                    val matrix = Matrix().apply {
+                        if (transform.first) postScale(-1f, 1f)
+                        postRotate(transform.second.toFloat())
+                    }
+                    val oriented = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                    if (oriented !== raw) raw.recycle()
+                    raw = oriented
+                }
+                raw
+            } catch (t: Throwable) {
+                raw?.recycle()
+                throw t
+            }
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
-    }
-
-    private fun computeInSampleSize(w: Int, h: Int, maxEdge: Int): Int {
-        var sample = 1
-        val largest = max(w, h)
-        while (largest / sample > maxEdge * 1.5f) {
-            sample *= 2
-        }
-        return sample.coerceAtLeast(1)
     }
 
     suspend fun exportPhoto(
@@ -157,23 +161,45 @@ object MediaExportManager {
         config: ExportConfig,
         onProgress: (Float) -> Unit
     ): ExportOutcome = withContext(Dispatchers.IO) {
+        var source: Bitmap? = null
+        var rendered: Bitmap? = null
+        var output: File? = null
         try {
+            if (config.colorSpace != com.example.model.ColorSpaceOption.SRGB) {
+                return@withContext ExportOutcome(false, message = "Photo export currently supports sRGB only. Select sRGB to preserve predictable colors.")
+            }
             val caps = DeviceCapabilityDetector.detect(context)
             if (caps.lowStorageWarning) {
                 return@withContext ExportOutcome(false, message = "Insufficient storage space (< 500 MB free).")
             }
+            require(config.photoMaxEdge in 1..7680) { "Unsupported photo output size" }
             onProgress(0.15f)
             val src = loadWorkingBitmap(context, sourceUri, sampleDrawableName, maxEdge = config.photoMaxEdge)
-                ?: return@withContext ExportOutcome(false, message = "Could not decode source image. File may be missing or unsupported.")
+                ?: return@withContext ExportOutcome(false, message = "Could not decode image. Try a smaller size or reselect the source.")
+            source = src
+            coroutineContext.ensureActive()
             onProgress(0.35f)
-            val rendered = PhotoRenderEngine.render(src, editState, applyOverlays = true, isExport = true)
-            if (rendered !== src) src.recycle()
+            var result = PhotoRenderEngine.render(src, editState, applyOverlays = true, isExport = true, maxOutputEdge = config.photoMaxEdge)
+            rendered = result
+            if (result !== src) { src.recycle(); source = null }
+            coroutineContext.ensureActive()
+            val (width, height) = PhotoOutputGeometry.fitWithin(result.width, result.height, config.photoMaxEdge)
+            if (result.width != width || result.height != height) {
+                val resized = Bitmap.createScaledBitmap(result, width, height, true)
+                if (resized !== result) result.recycle()
+                result = resized
+                rendered = result
+            }
             onProgress(0.75f)
 
-            val fmt = if (config.preserveTransparency && !config.photoFormat.supportsAlpha) {
-                PhotoFormat.PNG
-            } else config.photoFormat
-
+            val fmt = if (config.preserveTransparency && !config.photoFormat.supportsAlpha) PhotoFormat.PNG else config.photoFormat
+            if (fmt == PhotoFormat.JPEG && result.hasAlpha()) {
+                val flat = Bitmap.createBitmap(result.width, result.height, Bitmap.Config.ARGB_8888)
+                Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(result, 0f, 0f, null) }
+                result.recycle()
+                rendered = flat
+                result = flat
+            }
             val compressFmt = when (fmt) {
                 PhotoFormat.JPEG -> Bitmap.CompressFormat.JPEG
                 PhotoFormat.PNG -> Bitmap.CompressFormat.PNG
@@ -186,27 +212,30 @@ object MediaExportManager {
             }
 
             val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "kroma_photo" }
-            val fileName = "${safeName}_${System.currentTimeMillis()}.${fmt.extension}"
+            val fileName = "${safeName}_${java.util.UUID.randomUUID()}.${fmt.extension}"
             val outFile = File(exportsDir(context), fileName)
+            output = outFile
+            val dimensions = "${result.width}×${result.height}"
             FileOutputStream(outFile).use { fos ->
-                rendered.compress(compressFmt, config.photoQuality.coerceIn(10, 100), fos)
-                fos.flush()
+                check(result.compress(compressFmt, config.photoQuality.coerceIn(10, 100), fos)) { "Image encoder failed" }
             }
-            rendered.recycle()
+            require(outFile.length() > 0L) { "Image encoder produced an empty file" }
+            result.recycle()
+            rendered = null
+            coroutineContext.ensureActive()
             onProgress(0.9f)
-
             val galleryUri = saveImageToGallery(context, outFile, fileName, fmt.mimeType)
             onProgress(1f)
-            ExportOutcome(
-                success = true,
-                outputFile = outFile,
-                mediaStoreUri = galleryUri,
-                mimeType = fmt.mimeType,
-                sizeBytes = outFile.length(),
-                message = "Saved ${fmt.label} (${outFile.length() / 1024} KB) — watermark-free."
-            )
+            val location = if (galleryUri != null) "Saved to gallery" else "Ready to share (gallery save unsuccessful)"
+            ExportOutcome(true, outFile, galleryUri, fmt.mimeType, outFile.length(),
+                "$location · ${fmt.label} $dimensions · ${outFile.length() / 1024} KB")
         } catch (t: Throwable) {
-            ExportOutcome(false, message = "Photo export failed: ${t.localizedMessage ?: "Unknown error"}")
+            output?.delete()
+            if (t is CancellationException) throw t
+            ExportOutcome(false, message = "Photo export failed: ${t.localizedMessage ?: "Try a smaller output size"}")
+        } finally {
+            if (rendered?.isRecycled == false) rendered.recycle()
+            if (source?.isRecycled == false) source.recycle()
         }
     }
 
@@ -510,58 +539,75 @@ object MediaExportManager {
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share from Kroma Studio"))
+        context.startActivity(Intent.createChooser(intent, "Share from Kroma Studio").apply {
+            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
     }
 
-    private fun saveImageToGallery(context: Context, file: File, displayName: String, mimeType: String): Uri? {
+    private fun saveImageToGallery(context: Context, file: File, displayName: String, mimeType: String): Uri? =
+        publishMedia(context, file, displayName, mimeType, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_PICTURES)
+
+    private fun saveVideoToGallery(context: Context, file: File, displayName: String, mimeType: String): Uri? =
+        publishMedia(context, file, displayName, mimeType, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_MOVIES)
+
+    private fun publishMedia(context: Context, file: File, name: String, mime: String, collection: Uri, directory: String): Uri? {
+        val resolver = context.contentResolver
+        var inserted: Uri? = null
         return try {
+            require(file.isFile && file.length() > 0L)
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KromaStudio")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$directory/KromaStudio")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
+            val uri = resolver.insert(collection, values) ?: return null
+            inserted = uri
+            requireNotNull(resolver.openOutputStream(uri)).use { out ->
+                file.inputStream().use { input ->
+                    require(input.copyTo(out) == file.length()) { "Incomplete media write" }
+                }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                check(resolver.update(uri, published, null, null) > 0) { "Media could not be published" }
             }
             uri
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            inserted?.let { try { resolver.delete(it, null, null) } catch (_: Exception) {} }
             null
         }
     }
+}
 
-    private fun saveVideoToGallery(context: Context, file: File, displayName: String, mimeType: String): Uri? {
-        return try {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-                put(MediaStore.Video.Media.MIME_TYPE, mimeType)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/KromaStudio")
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
-                }
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
-            uri
-        } catch (_: Throwable) {
-            null
-        }
+internal object PhotoOutputGeometry {
+    fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
+        require(width > 0 && height > 0 && maxEdge > 0)
+        val largest = max(width, height)
+        var sample = 1
+        while (largest.toLong() / (2L * sample) >= maxEdge && sample < (1 shl 29)) sample *= 2
+        return sample
+    }
+
+    fun fitWithin(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> {
+        require(width > 0 && height > 0 && maxEdge > 0)
+        val largest = max(width, height)
+        if (largest <= maxEdge) return width to height
+        val factor = maxEdge.toDouble() / largest
+        return (width * factor).roundToInt().coerceAtLeast(1) to (height * factor).roundToInt().coerceAtLeast(1)
+    }
+
+    // ExifInterface convention: horizontal flip followed by clockwise rotation.
+    fun exifTransform(orientation: Int): Pair<Boolean, Int> = when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> true to 0
+        ExifInterface.ORIENTATION_ROTATE_180 -> false to 180
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> true to 180
+        ExifInterface.ORIENTATION_TRANSPOSE -> true to 270
+        ExifInterface.ORIENTATION_ROTATE_90 -> false to 90
+        ExifInterface.ORIENTATION_TRANSVERSE -> true to 90
+        ExifInterface.ORIENTATION_ROTATE_270 -> false to 270
+        else -> false to 0
     }
 }

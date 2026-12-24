@@ -107,6 +107,7 @@ fun ExportSheet(
                 }
             }
 
+            if (!exportState.isExporting) {
             if (cfg.isVideo) {
                 // Output Mode Tabs (Video MP4 / GIF / Audio M4A)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -294,13 +295,14 @@ fun ExportSheet(
                     listOf(ColorSpaceOption.SRGB, ColorSpaceOption.DISPLAY_P3).forEach { cs ->
                         FilterChip(
                             selected = cfg.colorSpace == cs,
+                            enabled = cs == ColorSpaceOption.SRGB,
                             onClick = { onConfigChange { it.copy(colorSpace = cs) } },
-                            label = { Text(cs.label) }
+                            label = { Text(if (cs == ColorSpaceOption.DISPLAY_P3) "Display P3 (unavailable)" else cs.label) }
                         )
                     }
                 }
 
-                Text("Max Edge Resolution", style = MaterialTheme.typography.titleSmall)
+                Text("Maximum edge (pixels)", style = MaterialTheme.typography.titleSmall)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -330,13 +332,15 @@ fun ExportSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Preserve Transparency (Alpha)", style = MaterialTheme.typography.bodyMedium)
-                        Text("Auto-switches to PNG if JPEG is selected", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("JPEG uses a white background; enabling alpha switches JPEG to PNG", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(
                         checked = cfg.preserveTransparency,
                         onCheckedChange = { v -> onConfigChange { it.copy(preserveTransparency = v) } }
                     )
                 }
+            }
+
             }
 
             // Progress or Outcome Feedback
@@ -347,7 +351,7 @@ fun ExportSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Rendering watermark-free output… ${(exportState.progress * 100).toInt()}%",
+                        text = "Exporting… ${(exportState.progress * 100).toInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -391,7 +395,7 @@ fun ExportSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (cfg.isVideo) {
+                if (cfg.isVideo && !exportState.isExporting) {
                     OutlinedButton(
                         onClick = onExportSrt,
                         modifier = Modifier.weight(1f).height(48.dp).testTag("export_srt_only_button")
