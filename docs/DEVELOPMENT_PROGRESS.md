@@ -42,3 +42,5 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Android references: [Selected Photos Access](https://developer.android.com/about/versions/14/changes/partial-photo-video-access), [shared media](https://developer.android.com/training/data-storage/shared/media), [storage access framework](https://developer.android.com/training/data-storage/shared/documents-files).
 
 - Service acceptance: screen-off playback, app background and recent-task swipe, headset play/pause, seek via system controls, resume UI without duplicate players, sleep timer, queue transition, audio focus and explicit system stop. Private service does not advertise a browsable external media catalog.
+
+- Stage 3A validation run 51639409235 caught one Kotlin Compose nested-scope error (`maxHeight` inside ColumnScope). Capture the constraint in BoxWithConstraints before invoking the inner column; re-run unchanged gates.

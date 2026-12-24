@@ -405,6 +405,7 @@ fun AudioPlayerScreen(
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val art = if (maxHeight < 420.dp) 84.dp else 144.dp
+            val deckMaxHeight = maxHeight * 0.65f
             if (maxWidth >= 560.dp && maxWidth > maxHeight) {
                 Row(Modifier.fillMaxSize()) {
                     deckContent(Modifier.weight(0.9f).fillMaxHeight(), art)
@@ -412,7 +413,7 @@ fun AudioPlayerScreen(
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    deckContent(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.65f), art)
+                    deckContent(Modifier.fillMaxWidth().heightIn(max = deckMaxHeight), art)
                     panelContent(Modifier.weight(1f).fillMaxWidth())
                 }
             }
