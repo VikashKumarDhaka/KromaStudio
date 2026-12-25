@@ -89,11 +89,32 @@ jobs:
           fi
       - name: Compile instrumentation APK
         run: ./gradlew :app:assembleDebugAndroidTest -PkromaReviewBuild=true --no-daemon
+      - name: Resolve installed Android SDK tools
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk" || { echo "Android SDK unavailable: $sdk"; exit 1; }
+          manager="$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$manager" ] || [ ! -x "$manager" ]; then
+            archive="$RUNNER_TEMP/android-commandline-tools.zip"
+            curl -fL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$archive"
+            echo "040d3996a65543d22ec4bf73e4c37aa37a8d4af4  $archive" | sha1sum --check -
+            temp="$(mktemp -d)"
+            unzip -q "$archive" -d "$temp"
+            mkdir -p "$sdk/cmdline-tools"
+            test ! -e "$sdk/cmdline-tools/22.0" || { echo "Incomplete existing command-line tools installation"; exit 1; }
+            mv "$temp/cmdline-tools" "$sdk/cmdline-tools/22.0"
+            manager="$sdk/cmdline-tools/22.0/bin/sdkmanager"
+          fi
+          test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          "$manager" --version
       - name: Start Android 16 emulator
         run: |
           test -e /dev/kvm || { echo "KVM unavailable on this runner"; exit 1; }
           sudo chmod a+rw /dev/kvm
-          sdkmanager "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
+          sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
           echo no | avdmanager create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -avd kroma_api36 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -memory 4096 -cores 2 > emulator.log 2>&1 &
           timeout 300 adb wait-for-device
