@@ -69,7 +69,14 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Robolectric resolves its Android runtime separately from Gradle. Use the
+      // canonical Maven Central endpoint, not repo1 (which rate-limited CI).
+      all { it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2") }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

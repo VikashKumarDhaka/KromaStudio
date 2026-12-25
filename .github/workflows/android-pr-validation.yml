@@ -117,7 +117,15 @@ jobs:
         timeout-minutes: 9
         run: |
           sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64"
+          # Use the same explicit writable AVD home for avdmanager and the emulator.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/kroma-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager -v create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64" --path "$ANDROID_AVD_HOME/kroma_api36.avd"
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/kroma_api36.ini"
+          test -f "$ANDROID_AVD_HOME/kroma_api36.avd/config.ini"
+          emulator -list-avds | grep -Fx kroma_api36
       - name: Install emulator runtime dependencies
         timeout-minutes: 5
         run: |
