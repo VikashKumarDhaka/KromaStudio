@@ -247,139 +247,118 @@ object MediaExportManager {
         config: ExportConfig,
         onProgress: (Float) -> Unit
     ): ExportOutcome {
-        val firstClip = videoState.clips.firstOrNull()
-            ?: return ExportOutcome(false, message = "No video clip on timeline.")
-
-        if (config.exportSrtSidecar && videoState.subtitles.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                exportSrt(context, projectTitle, videoState.subtitles)
-            }
-        }
-
+        if (videoState.clips.isEmpty()) return ExportOutcome(false, message = "Add a clip first.")
         if (config.exportGif) {
+            val clip = videoState.clips.singleOrNull()
+            if (clip == null || clip.speed != 1f || clip.isReversed || clip.isFreezeFrame ||
+                videoState.overlayClips.isNotEmpty() || videoState.subtitles.isNotEmpty() ||
+                videoState.titleOverlayText.isNotBlank() || videoState.colorGrade != com.example.model.VideoColorGrade()) {
+                return ExportOutcome(false, message = "GIF currently supports a single unmodified trimmed clip. Export the edited timeline as video.")
+            }
             return exportAnimatedGif(context, projectTitle, videoState, onProgress)
         }
-
-        if (config.exportAudioOnly) {
-            if (videoState.clips.size != 1 || videoState.overlayClips.isNotEmpty() || videoState.audioTracks.isNotEmpty() || firstClip.isMuted || firstClip.volume != 1f || videoState.masterVolume != 1f || firstClip.speed != 1f || firstClip.isReversed || firstClip.isFreezeFrame) {
-                return ExportOutcome(false, message = "M4A stream copy supports a single trimmed, unmodified audio track. Timeline audio mixing is not yet supported; use the Audio Extractor for individual sources.")
-            }
-            return extractAudioInternal(context, projectTitle, firstClip.sourceUri, firstClip.trimStartMs, firstClip.trimEndMs, onProgress)
-        }
-
-        // Real video file URI uses Media3 Transformer with GPU effects
-        if (firstClip.sampleDrawableName == null && firstClip.sourceUri.startsWith("content://")) {
-            return exportWithMedia3Transformer(context, projectTitle, videoState, config, onProgress)
-        }
-
-        // For built-in sample starter project (no video URI on disk), export a real animated GIF or high-res poster frame MP4-free fallback with transparent explanation
-        return exportAnimatedGif(context, "${projectTitle}_preview", videoState, onProgress)
+        return exportWithMedia3Transformer(context, projectTitle, videoState, config, onProgress)
     }
 
     @OptIn(UnstableApi::class)
     private suspend fun exportWithMedia3Transformer(
         context: Context,
         projectTitle: String,
-        videoState: VideoProjectState,
+        state: VideoProjectState,
         config: ExportConfig,
         onProgress: (Float) -> Unit
     ): ExportOutcome {
-        val firstClip = videoState.clips.first()
-        val caps = DeviceCapabilityDetector.detect(context)
-        val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "kroma_video" }
-        val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
+        val audioOnly = config.exportAudioOnly
+        val container = if (audioOnly) "audio/mp4" else "video/mp4"
+        val name = projectTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36).ifBlank { "kroma" }
+        val fileName = "${name}_${java.util.UUID.randomUUID()}.${if (audioOnly) "m4a" else "mp4"}"
         val outFile = File(exportsDir(context), fileName)
-
-        // Cap resolution to real device hardware maximum with user-friendly fallback
-        val targetHeight = when {
-            config.resolution.height >= 4320 && !caps.supports8kEncode -> caps.maxVideoHeight.coerceAtMost(2160)
-            config.resolution.height >= 2160 && !caps.supports4kEncode -> 1080
-            else -> config.resolution.height
-        }.coerceAtLeast(480)
-
-        val videoEffects = mutableListOf<Effect>()
-        videoEffects.add(Presentation.createForHeight(targetHeight))
-
-        val grade = videoState.colorGrade
-        if (kotlin.math.abs(grade.contrast) > 1f) {
-            videoEffects.add(Contrast((grade.contrast / 100f).coerceIn(-0.9f, 0.9f)))
-        }
-        if (kotlin.math.abs(grade.saturation) > 1f) {
-            videoEffects.add(HslAdjustment.Builder().adjustSaturation(grade.saturation.coerceIn(-100f, 100f)).build())
-        }
-        if (kotlin.math.abs(grade.exposure) > 0.05f || kotlin.math.abs(grade.temperature) > 1f) {
-            val expMul = 2f.pow(grade.exposure.coerceIn(-2f, 2f))
-            val rMul = (expMul + grade.temperature / 250f).coerceIn(0.2f, 2.5f)
-            val gMul = expMul.coerceIn(0.2f, 2.5f)
-            val bMul = (expMul - grade.temperature / 250f).coerceIn(0.2f, 2.5f)
-            videoEffects.add(RgbAdjustment.Builder().setRedScale(rMul).setGreenScale(gMul).setBlueScale(bMul).build())
-        }
-
-        val mime = when (config.codec) {
-            VideoCodecOption.HEVC -> if (caps.supportsHevcEncode) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
-            VideoCodecOption.AV1 -> if (caps.supportsAv1Encode) MimeTypes.VIDEO_AV1 else MimeTypes.VIDEO_H264
-            else -> MimeTypes.VIDEO_H264
-        }
-
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.parse(firstClip.sourceUri))
-            .setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(firstClip.trimStartMs.coerceAtLeast(0L))
-                    .setEndPositionMs(firstClip.trimEndMs.coerceAtLeast(firstClip.trimStartMs + 200L))
-                    .build()
-            )
-            .build()
-
-        val editedItem = EditedMediaItem.Builder(mediaItem)
-            .setEffects(Effects(emptyList(), videoEffects))
-            .build()
-
-        val result = withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine<ExportOutcome> { cont ->
-                val transformer = Transformer.Builder(context)
-                    .setVideoMimeType(mime)
-                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                    .addListener(object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            val galleryUri = saveVideoToGallery(context, outFile, fileName, "video/mp4")
-                            if (cont.isActive) {
-                                cont.resume(
-                                    ExportOutcome(
-                                        success = true,
-                                        outputFile = outFile,
-                                        mediaStoreUri = galleryUri,
-                                        mimeType = "video/mp4",
-                                        sizeBytes = outFile.length(),
-                                        message = "Exported ${targetHeight}p MP4 (${outFile.length() / 1024} KB) — watermark-free."
-                                    )
-                                )
-                            }
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException
-                        ) {
-                            if (cont.isActive) {
-                                cont.resume(
-                                    ExportOutcome(
-                                        success = false,
-                                        message = "Video export error: ${exportException.errorCodeName}"
-                                    )
-                                )
-                            }
-                        }
-                    })
-                    .build()
-
-                transformer.start(editedItem, outFile.absolutePath)
-                cont.invokeOnCancellation { transformer.cancel() }
+        var prepared: VideoTimelineEngine.Prepared? = null
+        try {
+            val caps = withContext(Dispatchers.IO) { DeviceCapabilityDetector.detect(context) }
+            require(!caps.lowStorageWarning) { "Insufficient storage space" }
+            require(audioOnly || config.codec != VideoCodecOption.VP9) { "VP9/WebM export requires a WebM muxer; choose AVC, HEVC or AV1." }
+            require(audioOnly || !config.hdrEnabled || caps.supportsHdr) { "HDR encoding is not supported by this device." }
+            require(audioOnly || !config.hdrEnabled || state.colorGrade == com.example.model.VideoColorGrade()) {
+                "HDR grading is not yet supported; choose SDR or reset color edits."
             }
+            val mime = when (config.codec) {
+                VideoCodecOption.HEVC -> { require(audioOnly || caps.supportsHevcEncode) { "HEVC encoder is unavailable" }; MimeTypes.VIDEO_H265 }
+                VideoCodecOption.AV1 -> { require(audioOnly || caps.supportsAv1Encode) { "AV1 encoder is unavailable" }; MimeTypes.VIDEO_AV1 }
+                else -> MimeTypes.VIDEO_H264
+            }
+            val social = com.example.model.StudioPresets.socialPresets.firstOrNull { it.id == config.activePresetId }
+            val ratio = social?.let { it.width.toFloat() / it.height } ?: state.aspectRatio.ratio
+            val w = social?.width ?: config.resolution.width
+            val h = social?.height ?: config.resolution.height
+            val dimensions = VideoTimelinePolicy.dimensions(w, h, ratio)
+            val fps = config.fps.coerceIn(1, 120)
+            onProgress(0.04f)
+            val built = withContext(Dispatchers.IO) {
+                VideoTimelineEngine.prepare(context, state, dimensions, fps, audioOnly, config.hdrEnabled)
+            }
+            prepared = built
+            val encoded = withContext(Dispatchers.Main.immediate) {
+                val result = kotlinx.coroutines.CompletableDeferred<ExportResult>()
+                val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                if (!audioOnly) {
+                    val encoder = androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(androidx.media3.transformer.VideoEncoderSettings.Builder()
+                            .setBitrate(config.bitrateMbps.coerceIn(1, 100) * 1_000_000).build())
+                        .setEnableFallback(true).build()
+                    builder.setVideoMimeType(mime).setEncoderFactory(encoder)
+                }
+                val transformer = builder.addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        result.complete(exportResult)
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        result.completeExceptionally(exportException)
+                    }
+                }).build()
+                try {
+                    transformer.start(built.composition, outFile.absolutePath)
+                    val progress = ProgressHolder()
+                    while (!result.isCompleted) {
+                        if (transformer.getProgress(progress) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(0.05f + 0.85f * progress.progress.coerceIn(0, 100) / 100f)
+                        }
+                        delay(150L)
+                    }
+                    result.await()
+                } finally {
+                    if (!result.isCompleted) transformer.cancel()
+                }
+            }
+            return withContext(Dispatchers.IO) {
+                require(outFile.isFile && outFile.length() > 0L) { "Encoder produced an empty file" }
+                require(audioOnly && encoded.audioMimeType != null || !audioOnly && encoded.videoMimeType != null) {
+                    "Encoded file contains no requested media track"
+                }
+                val gallery = if (audioOnly) publishMedia(context, outFile, fileName, container,
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_MUSIC)
+                    else saveVideoToGallery(context, outFile, fileName, container)
+                val sidecar = if (!audioOnly && config.exportSrtSidecar && state.subtitles.isNotEmpty()) {
+                    val srt = exportSrt(context, name, state.subtitles.mapNotNull { cue ->
+                        val end = minOf(cue.endMs, VideoTimelinePolicy.duration(state.clips))
+                        if (end <= cue.startMs) null else cue.copy(endMs = end)
+                    })
+                    if (srt.success) "; SRT created in export cache" else "; SRT could not be created"
+                } else ""
+                val actual = if (audioOnly) "AAC audio" else "${encoded.width}×${encoded.height} · ${encoded.videoMimeType?.substringAfter('/')}"
+                val location = if (gallery == null) "Ready to share (gallery save unsuccessful)" else "Saved to library"
+                onProgress(1f)
+                ExportOutcome(true, outFile, gallery, container, outFile.length(),
+                    "$location · $actual · ${outFile.length() / 1024} KB$sidecar")
+            }
+        } catch (t: Throwable) {
+            outFile.delete()
+            if (t is CancellationException) throw t
+            DiagnosticLogger.warn("Export", "timeline", "Timeline export failed: " + t.javaClass.simpleName)
+            return ExportOutcome(false, message = "Timeline export failed: ${t.localizedMessage ?: "Unsupported media or encoder"}")
+        } finally {
+            prepared?.close()
         }
-        onProgress(1f)
-        return result
     }
 
     suspend fun exportAnimatedGif(

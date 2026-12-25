@@ -208,19 +208,20 @@ fun ExportSheet(
                                 VideoCodecOption.H264 -> true
                                 VideoCodecOption.HEVC -> capabilities.supportsHevcEncode
                                 VideoCodecOption.AV1 -> capabilities.supportsAv1Encode
-                                VideoCodecOption.VP9 -> true
+                                VideoCodecOption.VP9 -> false
                             }
                             FilterChip(
                                 selected = cfg.codec == codec,
+                                enabled = avail,
                                 onClick = { onConfigChange { it.copy(codec = codec) } },
-                                label = { Text(if (avail) codec.label else "${codec.label} (H.264 fallback)") }
+                                label = { Text(if (avail) codec.label else "${codec.label} (unavailable)") }
                             )
                         }
                     }
 
                     // Frame Rate
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("FPS:", style = MaterialTheme.typography.titleSmall)
+                        Text("Max FPS:", style = MaterialTheme.typography.titleSmall)
                         listOf(24, 30, 60).forEach { fps ->
                             FilterChip(
                                 selected = cfg.fps == fps,
@@ -231,7 +232,7 @@ fun ExportSheet(
                     }
 
                     StudioSlider(
-                        label = "Target Bitrate",
+                        label = "Requested bitrate",
                         value = cfg.bitrateMbps.toFloat(),
                         range = 4f..100f,
                         defaultValue = 16f,
@@ -246,7 +247,7 @@ fun ExportSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Include .SRT Subtitle Sidecar", style = MaterialTheme.typography.bodyMedium)
-                            Text("Exports synchronized caption file alongside video", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Also writes an SRT copy to export cache; captions are burned into the video", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = cfg.exportSrtSidecar,
@@ -262,13 +263,14 @@ fun ExportSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("HDR / 10-bit Master", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                if (capabilities.supportsHdr) "Hardware HEVC Main10 HDR detected" else "Falls back to SDR Rec.709 on this device",
+                                if (capabilities.supportsHdr) "Preserve supported HDR sources; device encoding may vary" else "HDR encoding unavailable; use SDR",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = cfg.hdrEnabled,
+                            enabled = capabilities.supportsHdr,
                             onCheckedChange = { v -> onConfigChange { it.copy(hdrEnabled = v, colorSpace = if (v) ColorSpaceOption.BT2020_HDR else ColorSpaceOption.BT709) } }
                         )
                     }

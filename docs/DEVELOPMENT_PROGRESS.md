@@ -1,4 +1,4 @@
-# KromaStudio development progress — 24 December 2026
+# KromaStudio development progress — 25 December 2026
 
 Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main and production signing are not modified. See [baseline](DEVELOPMENT_BASELINE.md) for requirements and starting evidence.
 
@@ -9,7 +9,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B photo export candidate, CI pending. Video timeline/effects and export correctness still remain. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export candidate; CI pending. Real-time composition preview and remaining advanced effects pending. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
@@ -65,6 +65,14 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Export uses an immutable snapshot of active project and configuration; dismissing the sheet no longer clears the in-flight flag (which previously allowed duplicate concurrent jobs). Preserve project recovery flags, record actual MIME rather than requested format, and log export failures without storing file paths.
 - Three geometry regression tests cover exact max edge, appropriate sampling, all eight EXIF mappings. Pixel-level fixture tests, memory profiling and wide-gamut implementation still remain.
 - References: [ExifInterface](https://developer.android.com/reference/androidx/exifinterface/media/ExifInterface), [BitmapFactory.Options](https://developer.android.com/reference/android/graphics/BitmapFactory.Options), [shared media](https://developer.android.com/training/data-storage/shared/media).
+
+## Stage 5C — requirements-first timeline export
+- Replace first-clip-only export with one Media3 Composition for ordered trims, constant speed, fitted aspect/resolution, mute/volume, true still/freeze segments and timed audio/voiceover sequences with sample-level gains/fades. AAC-only timeline output is transcoded from the same sequence, rather than copying a random first source.
+- Burn time-based captions, title and vignette into output; SDR color LUT handles exposure, contrast, saturation, white balance and highlights/shadows. Request bitrate and maximum FPS; report actual encoded dimensions/codec; no fake VP9 MP4 or sample-GIF fallback. HDR with active grade rejected until a correct HDR pipeline exists. Encoder cancellation occurs on its application thread, progress is read from Transformer and final media publication is on IO.
+- Reject unsupported edits explicitly (reverse, overlapping transitions, PIP, transform keyframes, chroma key, stabilization, equalizer, auto ducking, noise reduction, motion/background blur) instead of silently dropping them. These still require implementation and are not counted as completed features. GIF currently requires one unmodified clip.
+- Remove fabricated video/voiceover durations; validate imports, make appended clips cuts by default, map playhead to trimmed source time, correct freeze and snapshot time, preserve grants. Correct voiceover starts and measured duration.
+- Add five regression tests: clip boundary/source-time, freeze source time, orientation/dimensions, bounded audio mixing/fades and unsupported-edit validation. Need actual encoder/decoder fixture tests on Android and real-time CompositionPlayer preview in next increment.
+- References: [Media3 composition](https://developer.android.com/media/media3/transformer/composition), [CompositionPlayer](https://developer.android.com/media/media3/transformer/compositionplayer), [EditedMediaItem](https://developer.android.com/reference/androidx/media3/transformer/EditedMediaItem.Builder), [Transformer](https://developer.android.com/reference/androidx/media3/transformer/Transformer).
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

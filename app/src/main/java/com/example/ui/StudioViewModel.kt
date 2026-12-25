@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -166,6 +167,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var autosaveJob: Job? = null
     private var voiceRecorder: MediaRecorder? = null
     private var voiceFile: File? = null
+    private var voiceStartMs: Long = 0L
+    private var voiceProjectId: String? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -438,28 +441,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importVideoUri(uri: Uri) {
+    private suspend fun inspectVideo(uri: Uri): com.example.engine.VideoTimelineEngine.SourceInfo? {
         val app = getApplication<Application>()
-        viewModelScope.launch {
-            val durationMs = withContext(Dispatchers.IO) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(app, uri)
-                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 8000L
-                } catch (_: Throwable) {
-                    8000L
-                } finally {
-                    try { r.release() } catch (_: Throwable) {}
-                }
+        return try {
+            withContext(Dispatchers.IO) {
+                try { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+                com.example.engine.VideoTimelineEngine.probe(app, uri).takeIf { it.hasVideo && it.durationMs > 0L }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+    fun importVideoUri(uri: Uri) {
+        viewModelScope.launch {
+            val info = inspectVideo(uri)
+            if (info == null) { postMessage("Cannot read this video or determine its duration."); return@launch }
             val now = System.currentTimeMillis()
             val clip = VideoClipItem(
-                id = "clip_${UUID.randomUUID().toString().take(6)}",
+                id = "clip_${UUID.randomUUID().toString().take(8)}",
                 name = "Clip 1",
                 sourceUri = uri.toString(),
-                sourceDurationMs = durationMs.coerceAtLeast(500L),
+                sourceDurationMs = info.durationMs,
                 trimStartMs = 0L,
-                trimEndMs = durationMs.coerceAtLeast(500L)
+                trimEndMs = info.durationMs
             )
             val vState = VideoProjectState(clips = listOf(clip))
             val project = StudioProject(
@@ -472,7 +476,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAtMs = now,
                 isAutosaveDirty = true,
                 stateJson = repository.encodeVideoState(vState),
-                formatTag = "MP4"
+                formatTag = "Video"
             )
             repository.saveProject(project)
             openProject(project)
@@ -480,28 +484,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun appendVideoClipUri(uri: Uri) {
-        val app = getApplication<Application>()
+        val projectId = _uiState.value.activeProject?.id ?: return
         viewModelScope.launch {
-            val durationMs = withContext(Dispatchers.IO) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(app, uri)
-                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 6000L
-                } catch (_: Throwable) {
-                    6000L
-                } finally {
-                    try { r.release() } catch (_: Throwable) {}
-                }
-            }
+            val info = inspectVideo(uri)
+            if (info == null) { postMessage("Cannot read this video or determine its duration."); return@launch }
+            if (_uiState.value.activeProject?.id != projectId) return@launch
             val cur = _uiState.value.videoState
             val newClip = VideoClipItem(
-                id = "clip_${UUID.randomUUID().toString().take(6)}",
+                id = "clip_${UUID.randomUUID().toString().take(8)}",
                 name = "Clip ${cur.clips.size + 1}",
                 sourceUri = uri.toString(),
-                sourceDurationMs = durationMs.coerceAtLeast(500L),
+                sourceDurationMs = info.durationMs,
                 trimStartMs = 0L,
-                trimEndMs = durationMs.coerceAtLeast(500L),
-                transitionIn = TransitionType.CROSS_DISSOLVE
+                trimEndMs = info.durationMs,
+                transitionIn = TransitionType.NONE
             )
             commitVideoState(cur.copy(clips = cur.clips + newClip), "Add Clip")
             _uiState.update { it.copy(selectedClipId = newClip.id) }
@@ -883,7 +879,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         var splitDone = false
         for (clip in cur.clips) {
             val dur = clip.effectiveDurationMs
-            if (!splitDone && playhead > acc + 250L && playhead < acc + dur - 250L) {
+            if (!splitDone && !clip.isFreezeFrame && !clip.isReversed && clip.trimEndMs - clip.trimStartMs > 200L && playhead > acc + 250L && playhead < acc + dur - 250L) {
                 val offsetEffective = playhead - acc
                 val offsetSource = (offsetEffective * clip.speed).toLong()
                 val splitPoint = (clip.trimStartMs + offsetSource).coerceIn(clip.trimStartMs + 100L, clip.trimEndMs - 100L)
@@ -913,18 +909,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun insertFreezeFrameAtPlayhead() {
         val cur = _uiState.value.videoState
-        val selected = cur.clips.firstOrNull { it.id == _uiState.value.selectedClipId } ?: cur.clips.firstOrNull() ?: return
+        val position = com.example.engine.VideoTimelinePolicy.position(cur.clips, _uiState.value.playheadMs) ?: return
+        val selected = position.clip
         val freeze = selected.copy(
-            id = "freeze_${UUID.randomUUID().toString().take(6)}",
-            name = "Freeze Frame",
+            id = "freeze_${UUID.randomUUID().toString().take(8)}",
+            name = "Freeze frame",
             isFreezeFrame = true,
-            freezeAtMs = _uiState.value.playheadMs,
-            transitionIn = TransitionType.NONE
+            freezeAtMs = position.sourceMs,
+            isReversed = false,
+            isMuted = true,
+            speed = 1f,
+            speedRamp = SpeedRampPreset.NORMAL,
+            transitionIn = TransitionType.NONE,
+            keyframes = emptyList()
         )
-        val idx = cur.clips.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+        val idx = cur.clips.indexOfFirst { it.id == selected.id }
         val list = cur.clips.toMutableList().apply { add(idx + 1, freeze) }
         commitVideoState(cur.copy(clips = list), "Freeze Frame")
-        postMessage("Inserted 2.0s freeze frame.")
+        _uiState.update { it.copy(selectedClipId = freeze.id) }
+        postMessage("Inserted 2s freeze frame.")
     }
 
     fun deleteSelectedClip() {
@@ -1067,6 +1070,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             recorder.start()
             voiceRecorder = recorder
             voiceFile = out
+            voiceStartMs = _uiState.value.playheadMs
+            voiceProjectId = _uiState.value.activeProject?.id
             _uiState.update { it.copy(isRecordingVoiceover = true, statusMessage = "Recording voiceover…") }
         } catch (t: Throwable) {
             _uiState.update { it.copy(isRecordingVoiceover = false, statusMessage = "Mic unavailable: ${t.localizedMessage}") }
@@ -1074,30 +1079,46 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun stopVoiceoverRecording() {
+        var stopped = false
         try {
             voiceRecorder?.stop()
-        } catch (_: Throwable) {
+            stopped = true
+        } catch (_: Exception) {
         } finally {
-            try { voiceRecorder?.release() } catch (_: Throwable) {}
+            try { voiceRecorder?.release() } catch (_: Exception) {}
             voiceRecorder = null
         }
         val file = voiceFile
+        val start = voiceStartMs
+        val projectId = voiceProjectId
         voiceFile = null
+        voiceProjectId = null
         _uiState.update { it.copy(isRecordingVoiceover = false) }
-        if (file != null && file.exists() && file.length() > 100) {
+        if (!stopped || file == null || !file.isFile || file.length() <= 100) {
+            file?.delete()
+            postMessage("Voiceover was too short or could not be recorded.")
+            return
+        }
+        viewModelScope.launch {
+            val duration = withContext(Dispatchers.IO) {
+                try { com.example.engine.VideoTimelineEngine.probe(getApplication<Application>(), Uri.fromFile(file)).durationMs }
+                catch (_: Exception) { 0L }
+            }
+            if (duration <= 0L) { file.delete(); postMessage("Voiceover could not be decoded."); return@launch }
+            if (_uiState.value.activeProject?.id != projectId) { postMessage("Voiceover saved, but the project changed."); return@launch }
             val cur = _uiState.value.videoState
             val track = AudioTrackItem(
-                id = "vo_${UUID.randomUUID().toString().take(6)}",
+                id = "vo_${UUID.randomUUID().toString().take(8)}",
                 name = "Voiceover ${cur.audioTracks.count { it.isVoiceover } + 1}",
                 sourceUri = Uri.fromFile(file).toString(),
                 isVoiceover = true,
-                startMs = _uiState.value.playheadMs,
-                durationMs = 4000L,
+                startMs = start,
+                durationMs = duration,
                 volume = 1f,
-                autoDucking = true
+                autoDucking = false
             )
             commitVideoState(cur.copy(audioTracks = cur.audioTracks + track), "Voiceover")
-            postMessage("Voiceover recorded to audio track.")
+            postMessage("Voiceover added to timeline.")
         }
     }
 
@@ -1122,31 +1143,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun extractCurrentFrame() {
         val app = getApplication<Application>()
         val proj = _uiState.value.activeProject ?: return
-        val clip = _uiState.value.videoState.clips.firstOrNull() ?: return
+        val position = com.example.engine.VideoTimelinePolicy.position(_uiState.value.videoState.clips, _uiState.value.playheadMs) ?: return
+        val clip = position.clip
         viewModelScope.launch {
             val out = withContext(Dispatchers.IO) {
-                MediaExportManager.exportFrameSnapshot(app, proj.title, clip.sourceUri, clip.sampleDrawableName, _uiState.value.playheadMs)
+                MediaExportManager.exportFrameSnapshot(app, proj.title, clip.sourceUri, clip.sampleDrawableName, position.sourceMs)
             }
             postMessage(out.message)
         }
     }
 
+    private var videoFrameJob: Job? = null
+
     private fun refreshVideoPreviewFrame(vState: VideoProjectState, playheadMs: Long) {
         val app = getApplication<Application>()
-        var acc = 0L
-        val activeClip = vState.clips.firstOrNull { clip ->
-            val end = acc + clip.effectiveDurationMs
-            val hit = playheadMs in acc..end
-            acc = end
-            hit
-        } ?: vState.clips.firstOrNull() ?: return
-
-        viewModelScope.launch(Dispatchers.IO) {
+        val position = com.example.engine.VideoTimelinePolicy.position(vState.clips, playheadMs) ?: return
+        val activeClip = position.clip
+        videoFrameJob?.cancel()
+        videoFrameJob = viewModelScope.launch(Dispatchers.IO) {
             val base = if (activeClip.sampleDrawableName == null && activeClip.sourceUri.startsWith("content://")) {
                 val r = MediaMetadataRetriever()
                 try {
                     r.setDataSource(app, Uri.parse(activeClip.sourceUri))
-                    r.getFrameAtTime((playheadMs.coerceAtLeast(0L)) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    r.getFrameAtTime(position.sourceMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 } catch (_: Throwable) {
                     null
                 } finally {
@@ -1172,6 +1191,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             val hist = PhotoRenderEngine.computeHistogram(graded)
             if (graded !== base) base.recycle()
+            if (!isActive || _uiState.value.videoState != vState || _uiState.value.playheadMs != playheadMs) { graded.recycle(); return@launch }
             _uiState.update { it.copy(videoPreviewFrame = graded, videoHistogram = hist) }
         }
     }
