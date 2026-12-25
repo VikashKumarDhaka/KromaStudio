@@ -147,6 +147,10 @@ private fun KromaStudioApp(vm: StudioViewModel) {
         if (uri != null) vm.appendVideoClipUri(uri)
     }
 
+    val appendAudioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.appendAudioTrackUri(uri)
+    }
+
     val isFullScreenWorkspace = uiState.destination !in listOf(
         StudioDestination.HOME,
         StudioDestination.MEDIA_LIBRARY,
@@ -306,15 +310,20 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             onSelectClip = vm::selectClip,
                             onSeek = vm::seekPlayhead,
                             onTogglePlay = vm::togglePlayPause,
+                            onPlaybackPosition = vm::updateVideoPreviewPosition,
+                            onPlaybackStopped = { vm.setPlaying(false) },
                             onSplitClip = vm::splitSelectedClipAtPlayhead,
                             onFreezeFrame = vm::insertFreezeFrameAtPlayhead,
                             onDuplicateClip = vm::duplicateSelectedClip,
                             onDeleteClip = vm::deleteSelectedClip,
+                            onMoveClip = vm::moveSelectedClip,
                             onUpdateSelectedClip = vm::updateSelectedClip,
-                            onAddPip = vm::addPipOverlayFromSelected,
-                            onToggleKeyframe = { vm.toggleKeyframeAtPlayhead() },
                             onUpdateColorGrade = vm::updateVideoColorGrade,
                             onUpdateEqualizer = vm::updateEqualizer,
+                            onUpdateProject = vm::updateVideoProject,
+                            onAddAudio = { appendAudioPicker.launch(arrayOf("audio/*")) },
+                            onUpdateAudioTrack = vm::updateAudioTrack,
+                            onRemoveAudioTrack = vm::removeAudioTrack,
                             onAddSubtitle = vm::addSubtitleCue,
                             onDeleteSubtitle = vm::deleteSubtitleCue,
                             onImportSrt = vm::importSrtText,

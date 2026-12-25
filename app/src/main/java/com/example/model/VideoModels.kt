@@ -93,7 +93,9 @@ data class AudioTrackItem(
     val isMuted: Boolean = false,
     val noiseReduction: Float = 0f,    // 0..100
     val autoDucking: Boolean = false,
-    val beatSyncMarkersMs: List<Long> = emptyList()
+    val beatSyncMarkersMs: List<Long> = emptyList(),
+    val sourceDurationMs: Long = durationMs,
+    val sourceStartMs: Long = 0L
 )
 
 data class SubtitleCue(

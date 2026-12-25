@@ -9,7 +9,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export candidate; CI pending. Real-time composition preview and remaining advanced effects pending. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer candidate; CI pending. Remaining advanced effects pending. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
@@ -73,6 +73,12 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Remove fabricated video/voiceover durations; validate imports, make appended clips cuts by default, map playhead to trimmed source time, correct freeze and snapshot time, preserve grants. Correct voiceover starts and measured duration.
 - Add five regression tests: clip boundary/source-time, freeze source time, orientation/dimensions, bounded audio mixing/fades and unsupported-edit validation. Need actual encoder/decoder fixture tests on Android and real-time CompositionPlayer preview in next increment.
 - References: [Media3 composition](https://developer.android.com/media/media3/transformer/composition), [CompositionPlayer](https://developer.android.com/media/media3/transformer/compositionplayer), [EditedMediaItem](https://developer.android.com/reference/androidx/media3/transformer/EditedMediaItem.Builder), [Transformer](https://developer.android.com/reference/androidx/media3/transformer/Transformer).
+
+## Stage 5D — actual timeline preview and sound editing
+- Replace the timer and repeated source-frame decode with Media3 CompositionPlayer, using the same composition-building pipeline as export. Debounce edits, scrub by real decoder seek, release the decoder on background/export and dispose temporary assets. Preview errors remain visible with no simulated playback fallback. Multi-audio preview is subject to Media3/device capability; test overlapping tracks on hardware.
+- Responsive video editor with real duration-proportional clip, audio and caption lanes, clip ordering, source trim/volume/mute, adjustable title and aspect, real audio-file insertion with source trim and timeline position, fade duration and removal. Replace fake waveform/scopes with honest timed lanes and explicit limits.
+- Add five-band peaking biquad equalizer (per-channel PCM16/float, reset on seek/flush) to the timeline mix and two frequency-response/channel-isolation tests. Unsupported effects remain explicit rather than silently lost, including reverse, PIP, overlap transitions, keyframes, chroma, stabilization, denoise, auto-ducking and live scopes.
+- These changes need automated validation and actual codec/preview/gesture verification. No final APK designation yet.
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

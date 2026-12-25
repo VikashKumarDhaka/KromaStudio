@@ -63,10 +63,9 @@ internal object VideoTimelinePolicy {
         if (state.backgroundBlur != 0f) add("Background blur")
         if (state.motionBlurAmount != 0f) add("Motion blur")
         if (state.colorGrade.denoise != 0f) add("Video noise reduction")
-        if (state.equalizer != EqualizerState()) add("Timeline equalizer")
         if (state.masterVolume !in 0f..1f) add("Master gain outside 0–100%")
         state.audioTracks.filterNot { it.isMuted }.forEachIndexed { i, track ->
-            if (track.sourceUri.isBlank() || track.startMs < 0 || track.durationMs <= 0 || track.volume !in 0f..1f) add("Audio track ${i + 1}: invalid source or range")
+            if (track.sourceUri.isBlank() || track.startMs < 0 || track.durationMs <= 0 || track.sourceStartMs < 0 || track.sourceStartMs >= track.sourceDurationMs || track.volume !in 0f..1f) add("Audio track ${i + 1}: invalid source or range")
             if (track.noiseReduction != 0f) add("Audio track ${i + 1}: noise reduction")
             if (track.autoDucking) add("Audio track ${i + 1}: auto ducking")
         }

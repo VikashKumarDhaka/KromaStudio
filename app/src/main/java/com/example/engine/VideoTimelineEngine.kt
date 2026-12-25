@@ -125,12 +125,12 @@ internal object VideoTimelineEngine {
                 if (track.isMuted || track.volume == 0f || state.masterVolume == 0f || track.startMs >= totalMs) continue
                 val source = info(track.sourceUri)
                 require(source.hasAudio && source.durationMs > 0L) { "${track.name}: unreadable audio source" }
-                val duration = VideoTimelinePolicy.audioLength(track.startMs, track.durationMs, source.durationMs, totalMs)
+                val duration = VideoTimelinePolicy.audioLength(track.startMs, track.durationMs, source.durationMs - track.sourceStartMs, totalMs)
                 if (duration <= 0) continue
                 audible = true
                 val item = MediaItem.Builder().setUri(Uri.parse(track.sourceUri))
                     .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(0L).setEndPositionMs(duration).build()).build()
+                        .setStartPositionMs(track.sourceStartMs).setEndPositionMs(track.sourceStartMs + duration).build()).build()
                 val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                 if (track.startMs > 0L) seq.addGap(track.startMs * 1000L)
                 seq.addItem(EditedMediaItem.Builder(item).setDurationUs(source.durationMs * 1000L)
@@ -148,7 +148,7 @@ internal object VideoTimelineEngine {
                 }
             }
             val composition = Composition.Builder(sequences)
-                .setEffects(Effects(emptyList(), effects))
+                .setEffects(Effects(if (state.equalizer != EqualizerState()) listOf(TimelineEqualizer(state.equalizer)) else emptyList(), effects))
                 .setHdrMode(if (keepHdr) Composition.HDR_MODE_KEEP_HDR else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build()
             return Prepared(composition, temporary)
