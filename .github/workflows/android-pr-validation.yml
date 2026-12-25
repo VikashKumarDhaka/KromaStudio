@@ -55,7 +55,7 @@ jobs:
       - name: Run Android lint
         run: ./gradlew :app:lintDebug --no-daemon
       - name: Upload test and lint reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: KromaStudio-validation-reports-${{ github.run_id }}
@@ -125,11 +125,11 @@ jobs:
         timeout-minutes: 18
         run: ./gradlew :app:connectedDebugAndroidTest -PkromaReviewBuild=true --no-daemon
       - name: Capture emulator evidence
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 2
         run: bash scripts/ci/android-emulator.sh capture
       - name: Upload Android regression evidence
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: KromaStudio-device-regression-${{ github.run_id }}
@@ -142,6 +142,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Stop emulator
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 1
         run: bash scripts/ci/android-emulator.sh stop
