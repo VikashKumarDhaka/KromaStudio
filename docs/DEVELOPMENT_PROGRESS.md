@@ -9,7 +9,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer candidate; run 51700636703 exposed a nested Compose constraints scope compilation error; corrected, revalidation pending. Remaining advanced effects pending. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer candidate; run 51700636703 exposed a nested Compose constraints scope compilation error; corrected. Run 51700948045 passed unit tests/build but lint required explicit Media3 ExperimentalApi opt-in; corrected, revalidation pending. Remaining advanced effects pending. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
