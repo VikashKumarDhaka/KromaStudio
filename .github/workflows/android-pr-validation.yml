@@ -68,7 +68,7 @@ jobs:
 
   device-regressions:
     name: Android 16 instrumented regression
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -118,6 +118,14 @@ jobs:
         run: |
           sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
           echo no | avdmanager create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64"
+      - name: Install emulator runtime dependencies
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends libpulse0 libgl1 libegl1 libx11-xcb1 libxkbcommon0 libnss3
+          # Report the native dependency scan before starting the Android image.
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          "$ANDROID_HOME/emulator/emulator" -version
       - name: Start Android 16 emulator
         timeout-minutes: 8
         run: bash scripts/ci/android-emulator.sh start
