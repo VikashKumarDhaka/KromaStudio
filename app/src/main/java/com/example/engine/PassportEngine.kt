@@ -119,7 +119,7 @@ object PassportEngine {
         val marginPx = ((4f / 25.4f) * ppi).roundToInt()
         val gapPx = ((3f / 25.4f) * ppi).roundToInt()
         val cellW = ((photoWidthMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
-        val cellH = ((photoHeightMm / 25.4f) * ppi).roundToInt().coerceAtLeast(80)
+        val cellH = ((photoHeightMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
 
         val cols = max(0, floor((sheetW - marginPx * 2 + gapPx).toFloat() / (cellW + gapPx)).toInt())
         val rows = max(0, floor((sheetH - marginPx * 2 + gapPx).toFloat() / (cellH + gapPx)).toInt())

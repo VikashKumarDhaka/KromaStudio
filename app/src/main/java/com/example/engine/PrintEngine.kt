@@ -157,7 +157,12 @@ object PrintEngine {
         } finally { doc.close() }
     }
 
-    fun launchNativePrint(context: Context, jobName: String, state: PrintStudioState) {
+    fun launchNativePrint(context: Context, jobName: String, state: PrintStudioState) =
+        launchNativePrint(context, jobName, state) { loadPrintSource(it, state) }
+
+    /** The supplied loader owns a fresh bitmap per onWrite; it runs only on the worker. */
+    internal fun launchNativePrint(context: Context, jobName: String, state: PrintStudioState,
+        sourceLoader: (Context) -> Bitmap) {
         val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: error("Printing service unavailable")
         val paper = PrintCatalog.find(state.paperId)
         val size = PrintGeometry.paperSize(state)
@@ -191,7 +196,7 @@ object PrintEngine {
                     try {
                         ParcelFileDescriptor.AutoCloseOutputStream(destination).use { out ->
                             cancellationSignal?.throwIfCanceled()
-                            val source = loadPrintSource(app, state)
+                            val source = sourceLoader(app)
                             bitmap = source
                             writeDocument(out, source, state, requested, cancellationSignal)
                         }

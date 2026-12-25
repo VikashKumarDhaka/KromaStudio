@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.MediaExportManager
 import com.example.engine.PassportEngine
 import com.example.engine.PrintEngine
+import com.example.engine.PrintGeometry
 import com.example.model.DimensionUnit
 import com.example.model.PassportPresets
 import com.example.model.PassportStudioState
@@ -124,6 +126,7 @@ fun PassportStudioScreen(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             sourceUri = uri.toString()
             sampleDrawable = null
             state = state.copy(zoom = 1f, panX = 0f, panY = 0f, rotationDeg = 0f)
@@ -452,30 +455,25 @@ fun PassportStudioScreen(
                     OutlinedButton(
                         enabled = sourceBitmap != null && validDimensions && !isExporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@OutlinedButton
                             val current = state
-                            isExporting = true
-                            scope.launch {
-                                try {
-                                    val sheet = withContext(Dispatchers.IO) {
-                                        val single = PassportEngine.renderSinglePhoto(src, current)
-                                        try {
-                                            val (w, h) = PassportEngine.effectiveSizeMm(current)
-                                            val paper = PrintCatalog.find(current.sheetPaperId)
-                                            val (bitmap, count) = PassportEngine.renderPrintSheet(single, paper.widthMm, paper.heightMm, w, h,
-                                                current.ppi, current.sheetCopies, current.showCutMarks)
-                                            if (count == 0) { bitmap.recycle(); error("ID photo does not fit selected paper") }
-                                            bitmap
-                                        } finally { single.recycle() }
-                                    }
-                                    PrintEngine.launchNativePrint(context, "Kroma ID Sheet", sheet,
-                                        PrintStudioState(paperId = current.sheetPaperId, frameId = current.sheetPaperId,
-                                            fitMode = com.example.model.PrintFitMode.STRETCH, mattingMm = 0f,
-                                            showCutMarks = false, showSafeArea = false))
-                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                catch (e: Exception) { onMessage(e.message ?: "Print sheet failed.") }
-                                finally { isExporting = false }
-                            }
+                            val uri = sourceUri
+                            val sample = sampleDrawable
+                            try {
+                                PrintEngine.launchNativePrint(context, "Kroma ID Sheet",
+                                    PrintStudioState(paperId = current.sheetPaperId, frameId = current.sheetPaperId,
+                                        fitMode = com.example.model.PrintFitMode.STRETCH, mattingMm = 0f,
+                                        showCutMarks = false, showSafeArea = false)) { app ->
+                                    val single = renderOriginalId(app, uri, sample, current)
+                                    try {
+                                        val (w, h) = PassportEngine.effectiveSizeMm(current)
+                                        val paper = PrintCatalog.find(current.sheetPaperId)
+                                        val (bitmap, count) = PassportEngine.renderPrintSheet(single, paper.widthMm, paper.heightMm, w, h,
+                                            current.ppi, current.sheetCopies, current.showCutMarks)
+                                        if (count == 0) { bitmap.recycle(); error("ID photo does not fit selected paper") }
+                                        bitmap
+                                    } finally { single.recycle() }
+                                }
+                            } catch (e: Exception) { onMessage(e.message ?: "Print sheet failed.") }
                         },
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
@@ -486,14 +484,15 @@ fun PassportStudioScreen(
                     Button(
                         enabled = sourceBitmap != null && validDimensions && !isExporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@Button
                             val current = state
+                            val uri = sourceUri
+                            val sample = sampleDrawable
                             val sheetMode = showSheetMode
                             isExporting = true
                             scope.launch {
                                 try {
                                     val result = withContext(Dispatchers.IO) {
-                                        val single = PassportEngine.renderSinglePhoto(src, current)
+                                        val single = renderOriginalId(context, uri, sample, current)
                                         var target = single
                                         try {
                                             if (sheetMode) {
@@ -529,4 +528,13 @@ fun PassportStudioScreen(
             }
         }
     }
+}
+
+/** Decode the selected original on the export/print worker; never stretch preview pixels. */
+private fun renderOriginalId(context: Context, uri: String, sample: String?, state: PassportStudioState): Bitmap {
+    val source = MediaExportManager.loadWorkingBitmap(context, uri, sample,
+        PrintGeometry.exportEdge(Runtime.getRuntime().maxMemory()).coerceAtMost(4000))
+        ?: error("Could not decode original photo. Reselect the source.")
+    return try { PassportEngine.renderSinglePhoto(source, state) }
+    finally { source.recycle() }
 }
