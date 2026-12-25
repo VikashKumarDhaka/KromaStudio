@@ -53,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -61,6 +62,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.PlaybackMode
 import com.example.model.StudioDestination
@@ -112,6 +116,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun KromaStudioApp(vm: StudioViewModel) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) vm.finishEditorBackground()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val projects by vm.projects.collectAsStateWithLifecycle()
     val customPresets by vm.customPresets.collectAsStateWithLifecycle()
@@ -229,7 +241,7 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { vm.navigateTo(dest) },
-                                        icon = { Icon(if (selected) icons.first else icons.second, contentDescription = label) },
+                                        icon = { Icon(if (selected) icons.first else icons.second, contentDescription = null) },
                                         label = { Text(label) },
                                         modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                                     )
@@ -248,8 +260,9 @@ private fun KromaStudioApp(vm: StudioViewModel) {
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { vm.navigateTo(dest) },
-                                icon = { Icon(if (selected) icons.first else icons.second, contentDescription = label) },
-                                label = { Text(label) }
+                                icon = { Icon(if (selected) icons.first else icons.second, contentDescription = null) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                             )
                         }
                     }

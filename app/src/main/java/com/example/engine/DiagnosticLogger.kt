@@ -10,7 +10,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.ArrayDeque
+import java.io.RandomAccessFile
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 enum class LogSeverity(val label: String) {
     VERBOSE("VRB"),
@@ -22,7 +25,7 @@ enum class LogSeverity(val label: String) {
 }
 
 data class DiagnosticEntry(
-    val id: String = UUID.randomUUID().toString().take(8),
+    val id: String = UUID.randomUUID().toString(),
     val timestampMs: Long = System.currentTimeMillis(),
     val severity: LogSeverity,
     val module: String,
@@ -53,11 +56,7 @@ data class DiagnosticEntry(
     }
 
     fun toJsonLine(): String {
-        fun esc(s: String?) = (s ?: "")
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
+        fun esc(s: String?) = DiagnosticPrivacy.jsonEscape(s.orEmpty())
         return """{"id":"${esc(id)}","ts":$timestampMs,"sev":"${severity.name}","mod":"${esc(module)}","op":"${esc(operation)}","msg":"${esc(message)}","code":"${esc(errorCode)}","seek":"${esc(seekTelemetry)}","media":"${esc(mediaInfo)}","decoder":"${esc(decoderName)}","state":"${esc(playbackState)}","cause":"${esc(cause)}","session":"${esc(sessionId)}","stack":"${esc(stackTrace)}"}"""
     }
 }
@@ -73,7 +72,17 @@ object DiagnosticLogger {
 
     val sessionId: String = UUID.randomUUID().toString().take(8)
 
-    private val entriesBuffer = CopyOnWriteArrayList<DiagnosticEntry>()
+    private const val MAX_PENDING_ENTRIES = 128
+    private val lock = Any()
+    private val diskLock = Any()
+    private val entriesBuffer = ArrayDeque<DiagnosticEntry>()
+    private val pending = ArrayDeque<DiagnosticEntry>()
+    private val diskWriter = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "KromaDiagnostics").apply { isDaemon = true }
+    }
+    private var writerScheduled = false
+    private var clearPending = false
+    private var generation = 0L
     private val _entries = MutableStateFlow<List<DiagnosticEntry>>(emptyList())
     val entries: StateFlow<List<DiagnosticEntry>> = _entries.asStateFlow()
 
@@ -90,15 +99,29 @@ object DiagnosticLogger {
     private var appVersion: String = "1.0"
 
     fun init(context: Context, versionName: String = "1.0") {
-        if (initialized) return
-        initialized = true
-        appVersion = versionName
-        val dir = File(context.applicationContext.filesDir, "diagnostics").apply { mkdirs() }
-        val file = File(dir, "kroma_diagnostics.log")
-        logFile = file
-        loadTailFromDisk(file)
-        installCrashHandler()
-        info("System", "init", "Diagnostic session started (app=$appVersion, Android ${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT})")
+        synchronized(lock) {
+            if (initialized) return
+            initialized = true
+            appVersion = versionName
+            val file = File(File(context.applicationContext.filesDir, "diagnostics"), "kroma_diagnostics.log")
+            logFile = file
+            val historyGeneration = generation
+            diskWriter.execute {
+                val history = synchronized(diskLock) { readTail(file, 16 * 1024) }
+                if (history.isNotBlank()) synchronized(lock) {
+                    if (historyGeneration == generation) {
+                        entriesBuffer.addLast(DiagnosticEntry(severity = LogSeverity.INFO,
+                            module = "History", operation = "previousSession",
+                            message = "Previous diagnostics (redacted tail)",
+                            stackTrace = redact(history).take(4000)))
+                        while (entriesBuffer.size > MAX_MEMORY_ENTRIES) entriesBuffer.removeLast()
+                        _entries.value = entriesBuffer.toList()
+                    }
+                }
+            }
+            installCrashHandler()
+        }
+        info("System", "init", "Diagnostic session started (app=" + appVersion + ", Android " + Build.VERSION.RELEASE + " API " + Build.VERSION.SDK_INT + ")")
     }
 
     private fun installCrashHandler() {
@@ -174,99 +197,122 @@ object DiagnosticLogger {
         playbackState: String? = null,
         persistImmediately: Boolean = false
     ) {
-        val redactedMsg = redact(message)
-        val redactedMedia = mediaInfo?.let { redact(it) }
-        val stack = throwable?.stackTraceToString()?.take(2500)?.let { redact(it) }
-        val causeStr = throwable?.cause?.let { "${it.javaClass.simpleName}: ${redact(it.message ?: "")}" }
-            ?: throwable?.message?.let { redact(it) }
-
+        fun clean(value: String?): String? = value?.let { redact(it.take(8192)).take(2048) }
+        // Exception class and stack frames are useful, while exception message strings may
+        // include private filenames supplied by providers. Redact all fields before capture.
+        val stack = throwable?.let { error ->
+            buildString {
+                appendLine(error.javaClass.name)
+                error.stackTrace.take(28).forEach { appendLine("    at " + it.toString()) }
+                error.cause?.let { appendLine("Caused by: " + it.javaClass.name) }
+            }
+        }
         val entry = DiagnosticEntry(
-            severity = severity,
-            module = module,
-            operation = operation,
-            message = redactedMsg,
-            errorCode = errorCode,
-            stackTrace = stack,
-            cause = causeStr,
-            mediaInfo = redactedMedia,
-            seekTelemetry = seekTelemetry,
-            decoderName = decoderName,
-            playbackState = playbackState
+            severity = severity, module = clean(module).orEmpty(), operation = clean(operation).orEmpty(),
+            message = clean(message).orEmpty(), errorCode = clean(errorCode), stackTrace = clean(stack),
+            cause = throwable?.cause?.javaClass?.simpleName ?: throwable?.javaClass?.simpleName,
+            mediaInfo = clean(mediaInfo), seekTelemetry = clean(seekTelemetry),
+            decoderName = clean(decoderName), playbackState = clean(playbackState)
         )
-
-        entriesBuffer.add(0, entry)
-        while (entriesBuffer.size > MAX_MEMORY_ENTRIES) {
-            entriesBuffer.removeAt(entriesBuffer.lastIndex)
-        }
-        _entries.value = entriesBuffer.toList()
-
-        if (persistImmediately || severity.ordinal >= LogSeverity.INFO.ordinal || verboseEnabled) {
-            appendToDisk(entry)
-        }
-    }
-
-    /**
-     * Strips query strings (may contain signed URL tokens), emails, Bearer tokens, and user-specific path prefixes.
-     */
-    fun redact(raw: String): String {
-        return raw
-            .replace(Regex("(https?://[^\\s?]+)\\?[^\\s\"']*"), "$1?[redacted]")
-            .replace(Regex("(?i)(bearer|token|key|password|secret)[=:\\s]+[^\\s&,;\"']+"), "$1=[redacted]")
-            .replace(Regex("/data/user/\\d+/[^/]+/"), "/app_data/")
-            .replace(Regex("/storage/emulated/\\d+/"), "/device_storage/")
-            .replace(Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"), "[email]")
-    }
-
-    private fun appendToDisk(entry: DiagnosticEntry) {
-        val f = logFile ?: return
-        try {
-            if (f.exists() && f.length() > MAX_DISK_BYTES) {
-                val lines = f.readLines().takeLast(200)
-                f.writeText(lines.joinToString("\n") + "\n")
+        synchronized(lock) {
+            entriesBuffer.addFirst(entry)
+            while (entriesBuffer.size > MAX_MEMORY_ENTRIES) entriesBuffer.removeLast()
+            _entries.value = entriesBuffer.toList()
+            if (!persistImmediately && (severity.ordinal >= LogSeverity.INFO.ordinal || verboseEnabled)) {
+                if (pending.size >= MAX_PENDING_ENTRIES) pending.removeFirst()
+                pending.addLast(entry)
+                scheduleWriterLocked()
             }
-            f.appendText(entry.toPlainTextLine() + "\n")
-        } catch (_: Throwable) {
+        }
+        // Only the uncaught-exception path writes synchronously, so the fatal record
+        // survives imminent process termination. Routine decoder callbacks never wait on disk.
+        if (persistImmediately) synchronized(diskLock) {
+            logFile?.let { appendBatch(it, listOf(entry), durable = true) }
         }
     }
 
-    private fun loadTailFromDisk(file: File) {
-        if (!file.exists()) return
-        try {
-            val lines = file.readLines().takeLast(40)
-            if (lines.isNotEmpty()) {
-                val marker = DiagnosticEntry(
-                    severity = LogSeverity.INFO,
-                    module = "History",
-                    operation = "previousSession",
-                    message = "Loaded ${lines.size} persisted log line(s) from previous session",
-                    stackTrace = lines.takeLast(12).joinToString("\n")
-                )
-                entriesBuffer.add(marker)
-                _entries.value = entriesBuffer.toList()
+    fun redact(raw: String): String = DiagnosticPrivacy.redact(raw)
+
+    private fun scheduleWriterLocked() {
+        if (writerScheduled || logFile == null) return
+        writerScheduled = true
+        diskWriter.execute {
+            while (true) {
+                val (clear, batch) = synchronized(lock) {
+                    if (!clearPending && pending.isEmpty()) {
+                        writerScheduled = false
+                        return@execute
+                    }
+                    val clear = clearPending
+                    clearPending = false
+                    val batch = List(minOf(16, pending.size)) { pending.removeFirst() }
+                    Pair(clear, batch)
+                }
+                synchronized(diskLock) {
+                    logFile?.let { file ->
+                        if (clear) runCatching { file.delete() }
+                        if (batch.isNotEmpty()) appendBatch(file, batch)
+                    }
+                }
             }
-        } catch (_: Throwable) {
+        }
+    }
+
+    private fun readTail(file: File, maxBytes: Int): String = try {
+        if (!file.isFile) "" else RandomAccessFile(file, "r").use { input ->
+            val start = (input.length() - maxBytes).coerceAtLeast(0L)
+            input.seek(start)
+            val bytes = ByteArray((input.length() - start).toInt())
+            input.readFully(bytes)
+            val value = bytes.toString(Charsets.UTF_8)
+            if (start == 0L) value else value.substringAfter('\n', "")
+        }
+    } catch (_: Exception) { "" }
+
+    private fun appendBatch(file: File, batch: List<DiagnosticEntry>, durable: Boolean = false) {
+        try {
+            file.parentFile?.mkdirs()
+            val bytes = (batch.joinToString("\n") { it.toPlainTextLine().take(3500) } + "\n").toByteArray(Charsets.UTF_8)
+            // The batch is bounded; rotate before writing, preserving a redacted recent tail.
+            if (file.length() + bytes.size > MAX_DISK_BYTES) {
+                val tail = redact(readTail(file, 64 * 1024)).toByteArray(Charsets.UTF_8)
+                FileOutputStream(file, false).use { it.write(tail) }
+            }
+            FileOutputStream(file, true).use {
+                it.write(bytes)
+                if (durable) it.fd.sync()
+            }
+        } catch (_: Exception) {
+            // Diagnostics must not crash or block application features if storage fails.
         }
     }
 
     fun clear() {
-        entriesBuffer.clear()
-        _entries.value = emptyList()
-        try { logFile?.delete() } catch (_: Throwable) {}
-        info("System", "clearLogs", "Diagnostics buffer cleared by user")
+        synchronized(lock) {
+            generation++
+            entriesBuffer.clear()
+            pending.clear()
+            _entries.value = emptyList()
+            clearPending = true
+            scheduleWriterLocked()
+        }
     }
+
+    private fun snapshot(): List<DiagnosticEntry> = synchronized(lock) { entriesBuffer.toList() }
 
     fun exportAsText(): String = buildString {
         appendLine("Kroma Studio Diagnostics Report")
         appendLine("App Version: $appVersion | Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) | Device: ${Build.MANUFACTURER} ${Build.MODEL}")
-        appendLine("Session: $sessionId | Entries: ${entriesBuffer.size}")
-        appendLine("Privacy: Sensitive URL parameters, tokens, and storage prefixes are redacted.")
+        val entries = snapshot()
+        appendLine("Session: $sessionId | Entries: ${entries.size}")
+        appendLine("Privacy: Media URIs, identifiable paths, tokens and email patterns are redacted; review before sharing.")
         appendLine("------------------------------------------------------------")
-        entriesBuffer.forEach { appendLine(it.toPlainTextLine()) }
+        entries.forEach { appendLine(it.toPlainTextLine()) }
     }
 
     fun exportAsJson(): String = buildString {
-        append("""{"appVersion":"$appVersion","android":"${Build.VERSION.RELEASE}","api":${Build.VERSION.SDK_INT},"session":"$sessionId","entries":[""")
-        append(entriesBuffer.joinToString(",") { it.toJsonLine() })
+        append("""{"appVersion":"${DiagnosticPrivacy.jsonEscape(appVersion)}","android":"${DiagnosticPrivacy.jsonEscape(Build.VERSION.RELEASE.orEmpty())}","api":${Build.VERSION.SDK_INT},"session":"$sessionId","entries":[""")
+        append(snapshot().joinToString(",") { it.toJsonLine() })
         append("]}")
     }
 

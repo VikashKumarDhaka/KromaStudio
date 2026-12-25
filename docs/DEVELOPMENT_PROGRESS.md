@@ -9,8 +9,8 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer passed automated gates (run 51701449006, attempt 2; recovered from compile/lint issues and transient Robolectric dependency download failure). Stage 5E print/transition candidate; run 51702231027 identified ID studio's existing native-print call; updated to original-resolution worker-rendered sheets, revalidation pending. Remaining advanced effects pending. |
-| 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer passed automated gates (run 51701449006, attempt 2; recovered from compile/lint issues and transient Robolectric dependency download failure). Stage 5E print and transition output passed all automated gates (run 51702610300; corrected ID studio native-print integration after run 51702231027). Remaining advanced effects pending. |
+| 6 | Stage 6A candidate: adaptive workspaces, accessible controls, diagnostics privacy and resource lifecycle; CI pending. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
 ## Stage 2A — discovery, library integrity and external files
@@ -86,6 +86,14 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Render non-overlapping dip-to-black video transition in timeline preview/export (no clip-duration or audio changes), expose its duration, implement title fade and expose existing tint/highlight/shadow grade parameters. Block unsupported HDR text/dip effects rather than quietly alter HDR output.
 - ID Studio now renders print and JPEG output from an independently decoded original, passes a worker-side bitmap loader to native print, and no longer forces small custom ID photos to a minimum 80 px sheet cell. Add three print geometry/page-range tests and one transition timing test. Other overlapping transitions, reverse, PIP, transform animations, chroma key, stabilization, denoise and live video scopes remain pending and are not claimed.
 - References: [Custom print documents](https://developer.android.com/training/printing/custom-docs), [PrintDocumentAdapter](https://developer.android.com/reference/android/print/PrintDocumentAdapter).
+
+## Stage 6A — responsive, accessible and reliable workspaces
+- Use a shared adaptive layout for photo, print, ID and collage tools, keeping the canvas and reachable controls separate on landscape and constrained screens. Root navigation adapts to a rail. Provide minimum touch targets and accessible descriptions/actions for custom curve, color and reset controls; avoid restarting gesture handlers mid-drag. Remove fake waveform/vectorscope modes.
+- Coalesce continuous adjustment history with a 350 ms keyed window; preserve distinct operations and skip identical states. This reduces undo-stack churn without hiding substantive edits.
+- Bound diagnostic memory to 400 entries and the asynchronous disk queue to 128 tasks; rotate bounded log files and synchronously capture fatal entries. Sanitize URI, filesystem path, filename, token and email patterns, escape JSON correctly, exclude diagnostics from backup and handle clear/share explicitly. Redaction is best-effort, not a guarantee against arbitrary sensitive strings.
+- Avoid competing media playback during editor preview or voice recording, stop editor resources on background/exit, release failed microphone setup, cap voice recording to available timeline duration and prevent export during recording.
+- Add privacy/JSON/concurrency, adaptive layout, continuous history and custom ID sizing tests. Real TalkBack, landscape/small-screen visual review and memory/frame performance measurements remain necessary.
+- References: [Android backup rules](https://developer.android.com/identity/data/autobackup), [Compose accessibility](https://developer.android.com/develop/ui/compose/accessibility).
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

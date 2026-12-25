@@ -188,7 +188,7 @@ fun VideoEditorScreen(
             IconButton(onClick = { onSeek(uiState.playheadMs - 100L) }) {
                 Icon(Icons.Default.SkipPrevious, "Back 100 ms")
             }
-            IconButton(onClick = onTogglePlay, enabled = state.clips.isNotEmpty() && !uiState.exportState.isExporting,
+            IconButton(onClick = onTogglePlay, enabled = state.clips.isNotEmpty() && !uiState.exportState.isExporting && !uiState.isRecordingVoiceover,
                 modifier = Modifier.testTag("video_play_pause_button")) {
                 Icon(if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     if (uiState.isPlaying) "Pause preview" else "Play preview", tint = MaterialTheme.colorScheme.primary)
@@ -311,7 +311,7 @@ fun VideoEditorScreen(
                 }
                 IconButton(onClick = onUndo, enabled = uiState.videoCanUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
                 IconButton(onClick = onRedo, enabled = uiState.videoCanRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-                Button(onClick = onOpenExport, enabled = state.clips.isNotEmpty(), modifier = Modifier.testTag("video_export_button").padding(end = 4.dp)) { Text("Export") }
+                Button(onClick = onOpenExport, enabled = state.clips.isNotEmpty() && !uiState.isRecordingVoiceover, modifier = Modifier.testTag("video_export_button").padding(end = 4.dp)) { Text("Export") }
             }
             if (wide) {
                 Row(Modifier.fillMaxWidth().weight(1f)) {

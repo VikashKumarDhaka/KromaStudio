@@ -102,4 +102,9 @@ class StudioV2Test {
         val wav = AudioExtractionEngine.estimateOutputSizeBytes(60_000L, AudioExportFormat.WAV_PCM)
         assertTrue("WAV should be much larger than AAC/M4A", wav > m4a * 5)
     }
+    @Test fun smallCustomIdSheetPreservesPhysicalCellHeight() {
+        val src = Bitmap.createBitmap(30, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        val (sheet, copies) = PassportEngine.renderPrintSheet(src, 25.4f, 25.4f, 5.08f, 5.08f, 150, 4, false)
+        try { assertEquals(4, copies) } finally { sheet.recycle(); src.recycle() }
+    }
 }

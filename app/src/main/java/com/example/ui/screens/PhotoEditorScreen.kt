@@ -110,7 +110,6 @@ import com.example.model.HslShift
 import com.example.model.LookPreset
 import com.example.model.PhotoEditState
 import com.example.model.PhotoToolTab
-import com.example.model.ScopeMode
 import com.example.model.StrokePoint
 import com.example.model.StudioPresets
 import com.example.model.WorkspaceMode
@@ -179,11 +178,9 @@ fun PhotoEditorScreen(
     val activeLiveStroke = remember { mutableStateListOf<StrokePoint>() }
     val pState = uiState.photoState
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         // Top Studio Toolbar
         Row(
             modifier = Modifier
@@ -247,7 +244,8 @@ fun PhotoEditorScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Main Editing Canvas (maximized workspace)
         Box(
             modifier = Modifier
@@ -449,7 +447,6 @@ fun PhotoEditorScreen(
             if (showLiveHistogram) {
                 StudioScopeView(
                     histogram = uiState.photoHistogram,
-                    scopeMode = ScopeMode.HISTOGRAM,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -493,7 +490,8 @@ fun PhotoEditorScreen(
                 )
             }
         }
-
+        },
+        controls = { panelHeight ->
         // Bottom Tool Control Panel
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -505,7 +503,7 @@ fun PhotoEditorScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
@@ -579,7 +577,7 @@ fun PhotoEditorScreen(
                         ) {
                             Icon(
                                 icon,
-                                contentDescription = tab.label,
+                                contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -593,7 +591,8 @@ fun PhotoEditorScreen(
                 }
             }
         }
-    }
+        }
+    )
 
     if (showSaveLookDialog) {
         AlertDialog(

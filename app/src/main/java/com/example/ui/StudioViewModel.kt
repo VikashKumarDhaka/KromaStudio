@@ -160,6 +160,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val settings: StateFlow<StudioSettings> = preferences.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioSettings())
 
+    private val continuousPhotoLabels = setOf("Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
+        "Temp", "Tint", "Vibrance", "Saturation", "Clarity", "Sharpen", "Denoise", "Grain", "Fade", "Vignette",
+        "Straighten", "Perspective H", "Perspective V", "Portrait", "Deblur", "Frame Width", "Frame Radius",
+        "Double Exposure", "BG Tolerance")
     private var photoHistory = HistoryManager(PhotoEditState())
     private var videoHistory = HistoryManager(VideoProjectState())
     private var photoRenderJob: Job? = null
@@ -304,6 +308,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Navigation & Workspace Mode ---
 
     fun navigateTo(dest: StudioDestination) {
+        if (dest != StudioDestination.VIDEO_EDITOR && _uiState.value.isRecordingVoiceover) stopVoiceoverRecording()
         _uiState.update { it.copy(destination = dest, isPlaying = false) }
     }
 
@@ -636,9 +641,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Photo Editing Operations ---
 
     fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState, label: String = "Adjust", commitHistory: Boolean = true) {
-        val newState = transform(_uiState.value.photoState)
+        val before = _uiState.value.photoState
+        val newState = transform(before)
+        if (newState == before && (!commitHistory || photoHistory.current == newState)) return
         if (commitHistory) {
-            photoHistory.push(newState, label)
+            val continuous = label in continuousPhotoLabels || label.startsWith("HSL ") || label.startsWith("Grade ") || label.endsWith(" Curve")
+            photoHistory.push(newState, label, if (continuous) label else null)
         }
         _uiState.update {
             it.copy(
@@ -840,8 +848,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Video Editing Operations ---
 
-    fun commitVideoState(newState: VideoProjectState, label: String = "Edit") {
-        videoHistory.push(newState, label)
+    fun commitVideoState(newState: VideoProjectState, label: String = "Edit", continuousKey: String? = null) {
+        if (newState == _uiState.value.videoState) return
+        videoHistory.push(newState, label, continuousKey)
         _uiState.update {
             it.copy(
                 videoState = newState,
@@ -888,7 +897,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun togglePlayPause() {
+        if (_uiState.value.exportState.isExporting || _uiState.value.isRecordingVoiceover) return
+        if (!_uiState.value.isPlaying && playbackControllerInitialized) playbackController.pause()
         _uiState.update { it.copy(isPlaying = !it.isPlaying) }
+    }
+
+    fun finishEditorBackground() {
+        if (_uiState.value.isRecordingVoiceover) stopVoiceoverRecording()
+        if (_uiState.value.isPlaying) setPlaying(false)
     }
 
     fun setPlaying(playing: Boolean) {
@@ -979,7 +995,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val cur = _uiState.value.videoState
         val id = _uiState.value.selectedClipId ?: cur.clips.firstOrNull()?.id ?: return
         val updated = cur.clips.map { if (it.id == id) block(it) else it }
-        commitVideoState(cur.copy(clips = updated), label)
+        commitVideoState(cur.copy(clips = updated), label,
+            if (label in setOf("Trim In", "Trim Out", "Clip volume", "Speed", "Dip duration")) id + ":" + label else null)
     }
 
     fun addPipOverlayFromSelected() {
@@ -1015,16 +1032,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateVideoColorGrade(block: (VideoColorGrade) -> VideoColorGrade) {
         val cur = _uiState.value.videoState
-        commitVideoState(cur.copy(colorGrade = block(cur.colorGrade)), "Color Grade")
+        val old = cur.colorGrade
+        val next = block(old)
+        val field = when {
+            old.exposure != next.exposure -> "exposure"
+            old.contrast != next.contrast -> "contrast"
+            old.saturation != next.saturation -> "saturation"
+            old.temperature != next.temperature -> "temperature"
+            old.tint != next.tint -> "tint"
+            old.highlights != next.highlights -> "highlights"
+            old.shadows != next.shadows -> "shadows"
+            old.vignette != next.vignette -> "vignette"
+            else -> null
+        }
+        commitVideoState(cur.copy(colorGrade = next), "Color Grade", field?.let { "grade:" + it })
     }
 
     fun updateEqualizer(block: (EqualizerState) -> EqualizerState) {
         val cur = _uiState.value.videoState
-        commitVideoState(cur.copy(equalizer = block(cur.equalizer)), "Audio EQ")
+        val old = cur.equalizer
+        val next = block(old)
+        val band = when {
+            old.band60Hz != next.band60Hz -> "60"
+            old.band230Hz != next.band230Hz -> "230"
+            old.band910Hz != next.band910Hz -> "910"
+            old.band3_6kHz != next.band3_6kHz -> "3600"
+            old.band14kHz != next.band14kHz -> "14000"
+            else -> null
+        }
+        commitVideoState(cur.copy(equalizer = next), "Audio EQ", band?.let { "eq:" + it })
     }
 
     fun updateVideoProject(block: (VideoProjectState) -> VideoProjectState, label: String) =
-        commitVideoState(block(_uiState.value.videoState), label)
+        commitVideoState(block(_uiState.value.videoState), label, if (label == "Master volume") label else null)
 
     fun appendAudioTrackUri(uri: Uri) {
         val projectId = _uiState.value.activeProject?.id ?: return
@@ -1052,8 +1092,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAudioTrack(id: String, change: (AudioTrackItem) -> AudioTrackItem) {
         val current = _uiState.value.videoState
-        val next = current.audioTracks.map { if (it.id == id) change(it) else it }
-        commitVideoState(current.copy(audioTracks = next), "Audio Track")
+        val old = current.audioTracks.firstOrNull { it.id == id } ?: return
+        val updated = change(old)
+        val field = when {
+            old.startMs != updated.startMs -> "timeline-start"
+            old.sourceStartMs != updated.sourceStartMs -> "source-start"
+            old.durationMs != updated.durationMs -> "duration"
+            old.volume != updated.volume -> "volume"
+            old.fadeInMs != updated.fadeInMs -> "fade-in"
+            old.fadeOutMs != updated.fadeOutMs -> "fade-out"
+            else -> null
+        }
+        val next = current.audioTracks.map { if (it.id == id) updated else it }
+        commitVideoState(current.copy(audioTracks = next), "Audio Track", field?.let { id + ":" + it })
     }
 
     fun removeAudioTrack(id: String) {
@@ -1112,16 +1163,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startVoiceoverRecording() {
+        val snapshot = _uiState.value
+        if (snapshot.activeProject?.kind != ProjectKind.VIDEO || snapshot.videoState.clips.isEmpty() || snapshot.exportState.isExporting) {
+            postMessage("Open a video timeline before recording voiceover.")
+            return
+        }
+        if (snapshot.playheadMs >= snapshot.videoState.totalDurationMs - 100L) {
+            postMessage("Move the playhead earlier in the timeline to record voiceover.")
+            return
+        }
+        setPlaying(false)
+        if (playbackControllerInitialized) playbackController.pause()
         val app = getApplication<Application>()
+        var pendingRecorder: MediaRecorder? = null
+        var pendingFile: File? = null
         try {
             val dir = File(app.filesDir, "voiceovers").apply { mkdirs() }
-            val out = File(dir, "vo_${System.currentTimeMillis()}.m4a")
+            val out = File(dir, "vo_${UUID.randomUUID()}.m4a")
+            pendingFile = out
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(app)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
+            pendingRecorder = recorder
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -1132,11 +1198,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             recorder.start()
             voiceRecorder = recorder
             voiceFile = out
+            pendingRecorder = null
+            pendingFile = null
             voiceStartMs = _uiState.value.playheadMs
             voiceProjectId = _uiState.value.activeProject?.id
             _uiState.update { it.copy(isRecordingVoiceover = true, statusMessage = "Recording voiceover…") }
         } catch (t: Throwable) {
-            _uiState.update { it.copy(isRecordingVoiceover = false, statusMessage = "Mic unavailable: ${t.localizedMessage}") }
+            try { pendingRecorder?.release() } catch (_: Exception) {}
+            pendingFile?.delete()
+            com.example.engine.DiagnosticLogger.warn("Editor", "recordVoiceover", "Recorder unavailable: " + t.javaClass.simpleName)
+            _uiState.update { it.copy(isRecordingVoiceover = false, statusMessage = "Mic unavailable: " + (t.localizedMessage ?: "Recording failed")) }
         }
     }
 
@@ -1169,13 +1240,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (duration <= 0L) { file.delete(); postMessage("Voiceover could not be decoded."); return@launch }
             if (_uiState.value.activeProject?.id != projectId) { postMessage("Voiceover saved, but the project changed."); return@launch }
             val cur = _uiState.value.videoState
+            val length = minOf(duration, (cur.totalDurationMs - start).coerceAtLeast(0L))
+            if (length <= 0L) { postMessage("Voiceover saved, but it no longer fits the timeline."); return@launch }
             val track = AudioTrackItem(
                 id = "vo_${UUID.randomUUID().toString().take(8)}",
                 name = "Voiceover ${cur.audioTracks.count { it.isVoiceover } + 1}",
                 sourceUri = Uri.fromFile(file).toString(),
                 isVoiceover = true,
                 startMs = start,
-                durationMs = duration,
+                durationMs = length,
                 sourceDurationMs = duration,
                 volume = 1f,
                 autoDucking = false
@@ -1217,6 +1290,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Export Sheet ---
 
     fun openExportSheet(isVideo: Boolean) {
+        if (isVideo && _uiState.value.isRecordingVoiceover) {
+            postMessage("Stop the voiceover recording before exporting.")
+            return
+        }
         if (_uiState.value.exportState.isExporting) {
             _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = true)) }
             return
@@ -1252,8 +1329,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val snapshot = _uiState.value
         val proj = snapshot.activeProject ?: return
         val cfg = snapshot.exportState.config
-        if (snapshot.exportState.isExporting) return
-        _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
+        if (snapshot.exportState.isExporting || snapshot.isRecordingVoiceover) return
+        _uiState.update { it.copy(isPlaying = false, exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
 
         viewModelScope.launch {
             var outcome: ExportOutcome? = null

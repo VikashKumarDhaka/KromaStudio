@@ -137,11 +137,9 @@ fun CollageStudioScreen(
     val template = CollageTemplates.find(state.templateId)
     val activeCell = state.cells.firstOrNull { it.slotIndex == state.selectedCellIndex }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -188,7 +186,8 @@ fun CollageStudioScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Large Unobstructed Interactive Collage Canvas
         com.example.ui.components.InteractiveCanvasViewport(
             modifier = Modifier
@@ -246,11 +245,12 @@ fun CollageStudioScreen(
                 }
             }
         }
-
+        },
+        controls = { panelHeight ->
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Column {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf("LAYOUT" to "Templates", "CELL" to "Cell #${state.selectedCellIndex + 1}", "STYLE" to "Borders & Text").forEach { (id, lbl) ->
@@ -261,7 +261,7 @@ fun CollageStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -357,5 +357,6 @@ fun CollageStudioScreen(
                 }
             }
         }
-    }
+        }
+    )
 }

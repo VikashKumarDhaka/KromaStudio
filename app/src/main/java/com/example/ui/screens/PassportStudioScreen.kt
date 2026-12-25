@@ -181,11 +181,9 @@ fun PassportStudioScreen(
     val preset = PassportPresets.find(state.presetId)
     val (effWMm, effHMm) = PassportEngine.effectiveSizeMm(state)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         // Compact Studio Header
         Row(
             modifier = Modifier
@@ -224,7 +222,8 @@ fun PassportStudioScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Precision Preview Canvas
         com.example.ui.components.InteractiveCanvasViewport(
             modifier = Modifier
@@ -298,7 +297,8 @@ fun PassportStudioScreen(
                 )
             }
         }
-
+        },
+        controls = { panelHeight ->
         // Control Panel
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Column {
@@ -318,7 +318,7 @@ fun PassportStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(172.dp)
+                        .height(panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -475,7 +475,7 @@ fun PassportStudioScreen(
                                 }
                             } catch (e: Exception) { onMessage(e.message ?: "Print sheet failed.") }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -518,7 +518,7 @@ fun PassportStudioScreen(
                                 finally { isExporting = false }
                             }
                         },
-                        modifier = Modifier.weight(1.3f).height(48.dp).testTag("passport_export_button")
+                        modifier = Modifier.weight(1.3f).testTag("passport_export_button")
                     ) {
                         Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -527,7 +527,8 @@ fun PassportStudioScreen(
                 }
             }
         }
-    }
+        }
+    )
 }
 
 /** Decode the selected original on the export/print worker; never stretch preview pixels. */

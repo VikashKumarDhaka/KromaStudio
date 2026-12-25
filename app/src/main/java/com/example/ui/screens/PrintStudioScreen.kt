@@ -132,11 +132,9 @@ fun PrintStudioScreen(
         if (tiled) { gestureMode = "SHEET"; activeTab = "TILE" }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -165,12 +163,14 @@ fun PrintStudioScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Interaction Mode Switcher: separates Sheet Workspace Zoom from Photo Frame Transform
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -241,7 +241,8 @@ fun PrintStudioScreen(
             } else Text("${metrics.paperUtilizationPct}% used", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-
+        },
+        controls = { panelHeight ->
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Column {
                 Row(
@@ -256,7 +257,7 @@ fun PrintStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(172.dp)
+                        .height(panelHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -381,5 +382,6 @@ fun PrintStudioScreen(
                 }
             }
         }
-    }
+        }
+    )
 }
