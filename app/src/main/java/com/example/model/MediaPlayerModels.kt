@@ -54,7 +54,10 @@ data class MediaTechnicalInfo(
     val bitrateKbps: Int = 0,
     val videoDecoder: String = "",
     val audioDecoder: String = "",
-    val isSeekable: Boolean = true
+    val isSeekable: Boolean = true,
+    val displayAspectRatio: Float = 0f,
+    val displayWidth: Int = 0,
+    val displayHeight: Int = 0
 ) {
     val summary: String
         get() = buildList {
@@ -80,7 +83,9 @@ data class MediaTrackItem(
     val dateAddedMs: Long = 0L,
     val mimeType: String = "",
     val bookmarksMs: List<Long> = emptyList(),
-    val sampleDrawableName: String? = null
+    val sampleDrawableName: String? = null,
+    /** Stable discovery source: folder tree URI, device collection key, or empty for imported items. */
+    val librarySource: String = ""
 )
 
 data class LyricLine(

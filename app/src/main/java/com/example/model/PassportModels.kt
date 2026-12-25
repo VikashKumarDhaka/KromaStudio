@@ -1,5 +1,7 @@
 package com.example.model
 
+import kotlin.math.roundToInt
+
 enum class DimensionUnit(val label: String) {
     MM("mm"),
     CM("cm"),
@@ -20,8 +22,8 @@ data class PassportPreset(
     val headRatioMax: Float = 0.72f,
     val complianceNote: String
 ) {
-    fun widthPx(ppi: Int = defaultPpi): Int = ((widthMm / 25.4f) * ppi).toInt().coerceAtLeast(100)
-    fun heightPx(ppi: Int = defaultPpi): Int = ((heightMm / 25.4f) * ppi).toInt().coerceAtLeast(100)
+    fun widthPx(ppi: Int = defaultPpi): Int = ((widthMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
+    fun heightPx(ppi: Int = defaultPpi): Int = ((heightMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
 }
 
 data class PassportValidationCheck(
@@ -137,5 +139,12 @@ object PassportPresets {
         DimensionUnit.CM -> value * 10f
         DimensionUnit.IN -> value * 25.4f
         DimensionUnit.PX -> (value / ppi.coerceAtLeast(72)) * 25.4f
-    }.coerceIn(10f, 300f)
+    }
+
+    fun fromMm(value: Float, unit: DimensionUnit, ppi: Int): Float = when (unit) {
+        DimensionUnit.MM -> value
+        DimensionUnit.CM -> value / 10f
+        DimensionUnit.IN -> value / 25.4f
+        DimensionUnit.PX -> value / 25.4f * ppi.coerceAtLeast(72)
+    }
 }

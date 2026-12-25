@@ -39,16 +39,9 @@ object PassportEngine {
         }
     }
 
-    fun renderSinglePhoto(
-        source: Bitmap,
-        state: PassportStudioState
-    ): Bitmap {
-        val (wMm, hMm) = effectiveSizeMm(state)
-        val outW = ((wMm / 25.4f) * state.ppi).roundToInt().coerceIn(200, 2400)
-        val outH = ((hMm / 25.4f) * state.ppi).roundToInt().coerceIn(200, 2400)
-
+    fun preparePortrait(source: Bitmap, state: PassportStudioState): Bitmap {
         // Subtle lighting correction allowed even in official compliance mode
-        val graded = if (abs(state.brightnessBoost) > 0.01f || state.removeBackground) {
+        return if (abs(state.brightnessBoost) > 0.01f || state.removeBackground) {
             PhotoRenderEngine.render(
                 source,
                 PhotoEditState(
@@ -63,13 +56,34 @@ object PassportEngine {
             source
         }
 
+    }
+
+    fun renderSinglePhoto(source: Bitmap, state: PassportStudioState): Bitmap {
+        val graded = preparePortrait(source, state)
+        return try { renderPreparedPhoto(graded, state) }
+        finally { if (graded !== source) graded.recycle() }
+    }
+
+    fun renderPreparedPhoto(prepared: Bitmap, state: PassportStudioState): Bitmap {
+        val (wMm, hMm) = effectiveSizeMm(state)
+        val outW = ((wMm / 25.4f) * state.ppi).roundToInt()
+        val outH = ((hMm / 25.4f) * state.ppi).roundToInt()
+        require(outW in 32..4000 && outH in 32..4000 && outW.toLong() * outH <= 8_000_000L) {
+            "Requested ID dimensions exceed supported image size"
+        }
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
+        drawPreparedPhoto(Canvas(out), prepared, state, outW.toFloat(), outH.toFloat())
+        return out
+    }
+
+    fun drawPreparedPhoto(canvas: Canvas, prepared: Bitmap, state: PassportStudioState, outW: Float, outH: Float) {
+        val save = canvas.save()
+        canvas.clipRect(0f, 0f, outW, outH)
         val bg = if ((state.bgColorArgb.toInt() ushr 24) == 0) Color.WHITE else state.bgColorArgb.toInt()
         canvas.drawColor(bg)
 
-        val srcW = graded.width.toFloat()
-        val srcH = graded.height.toFloat()
+        val srcW = prepared.width.toFloat()
+        val srcH = prepared.height.toFloat()
         val baseScale = max(outW / srcW, outH / srcH) * state.zoom.coerceIn(0.6f, 4f)
 
         val matrix = Matrix().apply {
@@ -81,10 +95,9 @@ object PassportEngine {
                 outH / 2f + state.panY * outH
             )
         }
-        canvas.drawBitmap(graded, matrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(prepared, matrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
 
-        if (graded !== source) graded.recycle()
-        return out
+        canvas.restoreToCount(save)
     }
 
     /**
@@ -100,21 +113,24 @@ object PassportEngine {
         requestedCopies: Int,
         showCutMarks: Boolean
     ): Pair<Bitmap, Int> {
-        val sheetW = ((paperWidthMm / 25.4f) * ppi).roundToInt().coerceIn(400, 3600)
-        val sheetH = ((paperHeightMm / 25.4f) * ppi).roundToInt().coerceIn(400, 3600)
+        val sheetW = ((paperWidthMm / 25.4f) * ppi).roundToInt()
+        val sheetH = ((paperHeightMm / 25.4f) * ppi).roundToInt()
+        require(sheetW in 1..6000 && sheetH in 1..6000 && sheetW.toLong() * sheetH <= 16_000_000L) { "Requested print sheet exceeds supported image size" }
         val marginPx = ((4f / 25.4f) * ppi).roundToInt()
         val gapPx = ((3f / 25.4f) * ppi).roundToInt()
-        val cellW = ((photoWidthMm / 25.4f) * ppi).roundToInt().coerceAtLeast(80)
-        val cellH = ((photoHeightMm / 25.4f) * ppi).roundToInt().coerceAtLeast(80)
+        val cellW = ((photoWidthMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
+        val cellH = ((photoHeightMm / 25.4f) * ppi).roundToInt().coerceAtLeast(1)
 
-        val cols = max(1, floor((sheetW - marginPx * 2 + gapPx).toFloat() / (cellW + gapPx)).toInt())
-        val rows = max(1, floor((sheetH - marginPx * 2 + gapPx).toFloat() / (cellH + gapPx)).toInt())
+        val cols = max(0, floor((sheetW - marginPx * 2 + gapPx).toFloat() / (cellW + gapPx)).toInt())
+        val rows = max(0, floor((sheetH - marginPx * 2 + gapPx).toFloat() / (cellH + gapPx)).toInt())
         val maxFit = cols * rows
-        val count = requestedCopies.coerceIn(1, maxFit)
+        val count = if (maxFit == 0) 0 else requestedCopies.coerceIn(1, maxFit)
 
         val sheet = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(sheet)
         canvas.drawColor(Color.WHITE)
+
+        if (count == 0) return sheet to 0
 
         val totalGridW = min(cols, count) * cellW + (min(cols, count) - 1) * gapPx
         val usedRows = ((count + cols - 1) / cols)
@@ -156,7 +172,7 @@ object PassportEngine {
 
         // 1. Exact dimensions & PPI check
         val (wMm, hMm) = effectiveSizeMm(state)
-        val ppiOk = state.ppi >= 300
+        val ppiOk = state.ppi >= 300 && w == (wMm / 25.4f * state.ppi).roundToInt() && h == (hMm / 25.4f * state.ppi).roundToInt()
         checks.add(
             PassportValidationCheck(
                 id = "dim",
@@ -225,8 +241,8 @@ object PassportEngine {
                     id = "size",
                     label = "File Size Limit",
                     detail = "$kb KB vs max $maxKb KB limit",
-                    passed = kb <= maxKb,
-                    isWarning = kb > maxKb
+                    passed = estimatedBytes <= maxKb.toLong() * 1024L,
+                    isWarning = estimatedBytes > maxKb.toLong() * 1024L
                 )
             )
         }
@@ -261,12 +277,35 @@ object PassportEngine {
         return if (best.isNotEmpty()) best else baos.toByteArray()
     }
 
-    fun exportPassportJpeg(context: Context, title: String, bitmap: Bitmap, maxKb: Int): File {
+    fun exportPassportJpeg(context: Context, title: String, bitmap: Bitmap, maxKb: Int, ppi: Int? = null): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safe = title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "id_photo" }
         val file = File(dir, "${safe}_${System.currentTimeMillis()}.jpg")
-        val bytes = compressToTargetBytes(bitmap, maxKb)
-        FileOutputStream(file).use { it.write(bytes) }
+        fun write(targetKb: Int) {
+            val bytes = compressToTargetBytes(bitmap, targetKb)
+            require(maxKb <= 0 || bytes.size.toLong() <= maxKb.toLong() * 1024L) {
+                "Cannot meet selected file size without changing image dimensions"
+            }
+            FileOutputStream(file).use { it.write(bytes) }
+            if (ppi != null && ppi > 0) {
+                androidx.exifinterface.media.ExifInterface(file.absolutePath).apply {
+                    setAttribute(androidx.exifinterface.media.ExifInterface.TAG_X_RESOLUTION, "$ppi/1")
+                    setAttribute(androidx.exifinterface.media.ExifInterface.TAG_Y_RESOLUTION, "$ppi/1")
+                    setAttribute(androidx.exifinterface.media.ExifInterface.TAG_RESOLUTION_UNIT, "2")
+                    saveAttributes()
+                }
+            }
+        }
+        try {
+            write(maxKb)
+            if (maxKb > 1 && file.length() > maxKb.toLong() * 1024L) write(maxKb - 1)
+            require(maxKb <= 0 || file.length() <= maxKb.toLong() * 1024L) {
+                "Selected file size cannot be met including image metadata"
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
         return file
     }
 

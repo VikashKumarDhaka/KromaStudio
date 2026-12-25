@@ -160,4 +160,66 @@ class StudioV3Test {
         assertEquals("Alpha", MediaLibraryEngine.sortItems(items, MediaLibrarySort.DURATION).first().title)
         assertEquals("Charlie", MediaLibraryEngine.sortItems(items, MediaLibrarySort.SIZE).first().title)
     }
+
+    @Test
+    fun intentRouter_resolvesClipDataWildcardsAndMixedFiles() {
+        val video = Uri.parse("content://test/a.mp4")
+        val audio = Uri.parse("content://test/b.mp3")
+        val photo = Uri.parse("content://test/c.jpg")
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            clipData = android.content.ClipData.newRawUri("media", video).apply {
+                addItem(android.content.ClipData.Item(audio))
+                addItem(android.content.ClipData.Item(video))
+                addItem(android.content.ClipData.Item(photo))
+            }
+        }
+        val route = IntentRouter.parse(intent) { null } as IncomingMediaRoute.OpenMixed
+        assertEquals(listOf(video), route.videos)
+        assertEquals(listOf(audio), route.audio)
+        assertEquals(listOf(photo), route.photos)
+        val mislabeled = Intent(Intent.ACTION_VIEW).apply { setDataAndType(audio, "video/*") }
+        assertTrue(IntentRouter.parse(mislabeled) { "audio/mpeg" } is IncomingMediaRoute.OpenAudio)
+        assertEquals(null, IntentRouter.parse(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse("https://example.com/a.mp4"), "video/mp4")
+        }) { null })
+    }
+
+    @Test
+    fun viewportMath_limitsPanToActualFittedImageInsteadOfLetterbox() {
+        val next = ViewportMath.applyCentroidGesture(
+            current = ViewportTransform(scale = 1f), zoomChange = 2f,
+            panChange = Offset(1000f, 1000f), rotationChange = 0f,
+            centroid = Offset(200f, 300f), viewportWidth = 400f, viewportHeight = 600f,
+            contentAspect = 3f
+        )
+        assertEquals(200f, next.panX, 0.001f)
+        assertEquals(0f, next.panY, 0.001f)
+    }
+
+    @Test
+    fun customIdUsesExactPixelSizeAndDoesNotClipOversizeSheet() {
+        val source = Bitmap.createBitmap(256, 384, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
+        val state = com.example.model.PassportStudioState(presetId = "custom_id",
+            customWidth = 64f, customHeight = 96f, customUnit = com.example.model.DimensionUnit.PX, ppi = 300)
+        val photo = com.example.engine.PassportEngine.renderSinglePhoto(source, state)
+        assertEquals(64, photo.width)
+        assertEquals(96, photo.height)
+        val (sheet, count) = com.example.engine.PassportEngine.renderPrintSheet(photo, 101.6f, 152.4f, 200f, 200f, 150, 4, false)
+        assertEquals(0, count)
+        photo.recycle(); source.recycle(); sheet.recycle()
+    }
+
+    @Test
+    fun collageRectsScaleWithCanvasAndUseSameNormalizedGeometry() {
+        val state = com.example.model.CollageState(templateId = "grid_2x2", captionText = "Caption")
+        val small = com.example.engine.CollageEngine.slotRects(state, 380f, 380f)
+        val large = com.example.engine.CollageEngine.slotRects(state, 1900f, 1900f)
+        assertEquals(4, small.size)
+        assertEquals(4, large.size)
+        for (i in small.indices) {
+            assertEquals(small[i].left * 5f, large[i].left, 0.01f)
+            assertEquals(small[i].bottom * 5f, large[i].bottom, 0.01f)
+        }
+    }
 }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,6 +69,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -109,7 +109,6 @@ import com.example.model.HslShift
 import com.example.model.LookPreset
 import com.example.model.PhotoEditState
 import com.example.model.PhotoToolTab
-import com.example.model.ScopeMode
 import com.example.model.StrokePoint
 import com.example.model.StudioPresets
 import com.example.model.WorkspaceMode
@@ -172,17 +171,15 @@ fun PhotoEditorScreen(
     var showSaveLookDialog by remember { mutableStateOf(false) }
     var saveLookName by remember { mutableStateOf("") }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var zoomScale by remember(uiState.activeProject?.id) { mutableFloatStateOf(1f) }
+    var panOffset by remember(uiState.activeProject?.id) { mutableStateOf(Offset.Zero) }
 
     val activeLiveStroke = remember { mutableStateListOf<StrokePoint>() }
     val pState = uiState.photoState
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         // Top Studio Toolbar
         Row(
             modifier = Modifier
@@ -246,9 +243,10 @@ fun PhotoEditorScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Main Editing Canvas (maximized workspace)
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -256,11 +254,13 @@ fun PhotoEditorScreen(
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             contentAlignment = Alignment.Center
         ) {
-            val canvasBitmap = if (uiState.photoCompareActive) uiState.photoOriginalBitmap else (uiState.photoRenderedBitmap ?: uiState.photoOriginalBitmap)
+            val canvasBitmap = if (uiState.photoCompareActive && !uiState.photoSplitCompare) uiState.photoOriginalBitmap else (uiState.photoRenderedBitmap ?: uiState.photoOriginalBitmap)
             val originalBitmap = uiState.photoOriginalBitmap
             val isInteractiveRetouch = activeTab == PhotoToolTab.RETOUCH
 
             if (canvasBitmap != null) {
+                val imageGesture = isInteractiveRetouch && retouchMode in setOf("DRAW", "HEAL") || uiState.photoSplitCompare
+                val imageAspect = canvasBitmap.width.toFloat() / canvasBitmap.height.coerceAtLeast(1)
                 val gestureMod = if (isInteractiveRetouch && retouchMode == "DRAW") {
                     Modifier.pointerInput(brushColorArgb, brushWidth) {
                         detectDragGestures(
@@ -284,7 +284,8 @@ fun PhotoEditorScreen(
                                     )
                                 }
                                 activeLiveStroke.clear()
-                            }
+                            },
+                            onDragCancel = { activeLiveStroke.clear() }
                         )
                     }
                 } else if (isInteractiveRetouch && retouchMode == "HEAL") {
@@ -305,7 +306,7 @@ fun PhotoEditorScreen(
                     }
                 } else {
                     Modifier
-                        .pointerInput(Unit) {
+                        .pointerInput(imageAspect) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
                                 val next = com.example.ui.components.ViewportMath.applyCentroidGesture(
                                     current = com.example.ui.components.ViewportTransform(zoomScale, panOffset.x, panOffset.y, 0f),
@@ -317,13 +318,14 @@ fun PhotoEditorScreen(
                                     viewportHeight = size.height.toFloat(),
                                     minScale = 1f,
                                     maxScale = 8f,
-                                    allowRotation = false
+                                    allowRotation = false,
+                                    contentAspect = imageAspect
                                 )
                                 zoomScale = next.scale
                                 panOffset = Offset(next.panX, next.panY)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(imageAspect) {
                             detectTapGestures(
                                 onDoubleTap = { tap ->
                                     if (zoomScale > 1.25f) {
@@ -340,34 +342,35 @@ fun PhotoEditorScreen(
                                             viewportHeight = size.height.toFloat(),
                                             minScale = 1f,
                                             maxScale = 8f,
-                                            allowRotation = false
+                                            allowRotation = false,
+                                        contentAspect = imageAspect
                                         )
                                         zoomScale = next.scale
                                         panOffset = Offset(next.panX, next.panY)
                                     }
-                                },
-                                onPress = {
-                                    onSetCompare(true)
-                                    tryAwaitRelease()
-                                    onSetCompare(false)
                                 }
                             )
                         }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp)
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
-                            translationX = panOffset.x
-                            translationY = panOffset.y
-                        }
-                        .then(gestureMod),
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize().padding(10.dp).then(if (imageGesture) Modifier else gestureMod),
                     contentAlignment = Alignment.Center
                 ) {
+                    val fittedWidth = minOf(maxWidth, maxHeight * imageAspect)
+                    val fittedHeight = fittedWidth / imageAspect
+                    Box(
+                        modifier = Modifier
+                            .width(fittedWidth).height(fittedHeight)
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                translationX = panOffset.x
+                                translationY = panOffset.y
+                            }
+                            .then(if (imageGesture) gestureMod else Modifier),
+                        contentAlignment = Alignment.Center
+                    ) {
                     if (uiState.photoSplitCompare && originalBitmap != null) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val bmpW = canvasBitmap.width.toFloat()
@@ -432,16 +435,17 @@ fun PhotoEditorScreen(
                             drawLine(line, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1f)
                         }
                     }
+                    }
                 }
             } else {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                if (uiState.isRenderingPhoto) CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                else Text("Unable to load photo", style = MaterialTheme.typography.bodyMedium)
             }
 
             // Floating Live RGB Histogram
             if (showLiveHistogram) {
                 StudioScopeView(
                     histogram = uiState.photoHistogram,
-                    scopeMode = ScopeMode.HISTOGRAM,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -467,6 +471,16 @@ fun PhotoEditorScreen(
                 }
             }
 
+            if (canvasBitmap != null) {
+                Row(modifier = Modifier.align(Alignment.BottomStart).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { zoomScale = 1f; panOffset = Offset.Zero }) { Text("${(zoomScale * 100).toInt()}% · Fit") }
+                    if (!isInteractiveRetouch && !uiState.photoSplitCompare) {
+                        TextButton(onClick = { onSetCompare(!uiState.photoCompareActive) }) {
+                            Text(if (uiState.photoCompareActive) "After" else "Before")
+                        }
+                    }
+                }
+            }
             if (isInteractiveRetouch) {
                 StudioBadge(
                     text = if (retouchMode == "HEAL") "Tap image to spot-heal" else "Drag image to paint",
@@ -475,19 +489,20 @@ fun PhotoEditorScreen(
                 )
             }
         }
-
+        },
+        controls = { panelHeight, wide ->
         // Bottom Tool Control Panel
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Active Tool Body (compact scrollable dock)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
@@ -561,7 +576,7 @@ fun PhotoEditorScreen(
                         ) {
                             Icon(
                                 icon,
-                                contentDescription = tab.label,
+                                contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -575,7 +590,8 @@ fun PhotoEditorScreen(
                 }
             }
         }
-    }
+        }
+    )
 
     if (showSaveLookDialog) {
         AlertDialog(

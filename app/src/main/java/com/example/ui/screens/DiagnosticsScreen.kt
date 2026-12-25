@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +62,10 @@ import com.example.engine.DiagnosticLogger
 import com.example.engine.LogSeverity
 import com.example.engine.MediaExportManager
 import com.example.ui.components.StudioBadge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun DiagnosticsScreen(
@@ -70,6 +77,36 @@ fun DiagnosticsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val allEntries by DiagnosticLogger.entries.collectAsStateWithLifecycle()
+
+    val scope = rememberCoroutineScope()
+    var exportBusy by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    fun shareDiagnostics(asJson: Boolean) {
+        if (exportBusy) return
+        exportBusy = true
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { DiagnosticLogger.writeExportFile(context, asJson) }
+                MediaExportManager.shareFile(context, file, if (asJson) "application/json" else "text/plain")
+                onMessage("Diagnostics ready to share. Review the report before sending.")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                onMessage("Could not share diagnostics. Try again.")
+                DiagnosticLogger.warn("Diagnostics", "export", "Share failed: " + e.javaClass.simpleName)
+            } finally { exportBusy = false }
+        }
+    }
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear diagnostics?") },
+        text = { Text("Removes locally captured logs only. Projects, media and settings are unaffected.") },
+        confirmButton = { TextButton(onClick = {
+            DiagnosticLogger.clear()
+            confirmClear = false
+            onMessage("Cleared diagnostic logs.")
+        }) { Text("Clear logs") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+    )
 
     var query by remember { mutableStateOf("") }
     var selectedSeverity by remember { mutableStateOf<LogSeverity?>(null) }
@@ -129,10 +166,7 @@ fun DiagnosticsScreen(
                 }) {
                     Icon(Icons.Default.ContentCopy, contentDescription = "Copy logs")
                 }
-                IconButton(onClick = {
-                    DiagnosticLogger.clear()
-                    onMessage("Cleared diagnostic logs.")
-                }) {
+                IconButton(onClick = { confirmClear = true }) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear logs")
                 }
             }
@@ -208,7 +242,7 @@ fun DiagnosticsScreen(
             if (filtered.isEmpty()) {
                 item {
                     Text(
-                        "No diagnostic entries match the current filter. Logs stay strictly on-device and redact sensitive paths/tokens.",
+                        "No diagnostic entries match the current filter. Logs remain on-device unless you choose to share. Review the report for sensitive information.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -234,24 +268,18 @@ fun DiagnosticsScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedButton(
-                onClick = {
-                    val file = DiagnosticLogger.writeExportFile(context, asJson = false)
-                    onMessage("Exported ${file.name}")
-                    try { MediaExportManager.shareFile(context, file, "text/plain") } catch (_: Throwable) {}
-                },
-                modifier = Modifier.weight(1f).height(48.dp)
+                onClick = { shareDiagnostics(false) },
+                enabled = !exportBusy,
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Export TXT")
             }
             OutlinedButton(
-                onClick = {
-                    val file = DiagnosticLogger.writeExportFile(context, asJson = true)
-                    onMessage("Exported ${file.name}")
-                    try { MediaExportManager.shareFile(context, file, "application/json") } catch (_: Throwable) {}
-                },
-                modifier = Modifier.weight(1f).height(48.dp)
+                onClick = { shareDiagnostics(true) },
+                enabled = !exportBusy,
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

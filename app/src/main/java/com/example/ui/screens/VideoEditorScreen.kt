@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.model.AspectRatioOption
@@ -114,6 +115,16 @@ import com.example.ui.theme.TrackOverlayCyan
 import com.example.ui.theme.TrackVideoBlue
 import kotlinx.coroutines.delay
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material3.Slider
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.example.model.AudioTrackItem
+import com.example.model.VideoProjectState
+import com.example.ui.components.TimelinePreview
 @Composable
 fun VideoEditorScreen(
     uiState: StudioUiState,
@@ -123,15 +134,20 @@ fun VideoEditorScreen(
     onSelectClip: (String) -> Unit,
     onSeek: (Long) -> Unit,
     onTogglePlay: () -> Unit,
+    onPlaybackPosition: (Long) -> Unit,
+    onPlaybackStopped: () -> Unit,
     onSplitClip: () -> Unit,
     onFreezeFrame: () -> Unit,
     onDuplicateClip: () -> Unit,
     onDeleteClip: () -> Unit,
+    onMoveClip: (Int) -> Unit,
     onUpdateSelectedClip: ((VideoClipItem) -> VideoClipItem, String) -> Unit,
-    onAddPip: () -> Unit,
-    onToggleKeyframe: () -> Unit,
     onUpdateColorGrade: ((VideoColorGrade) -> VideoColorGrade) -> Unit,
     onUpdateEqualizer: ((EqualizerState) -> EqualizerState) -> Unit,
+    onUpdateProject: ((VideoProjectState) -> VideoProjectState, String) -> Unit,
+    onAddAudio: () -> Unit,
+    onUpdateAudioTrack: (String, (AudioTrackItem) -> AudioTrackItem) -> Unit,
+    onRemoveAudioTrack: (String) -> Unit,
     onAddSubtitle: (String, Long, String) -> Unit,
     onDeleteSubtitle: (String) -> Unit,
     onImportSrt: (String) -> Unit,
@@ -146,461 +162,300 @@ fun VideoEditorScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
-
     val context = LocalContext.current
-    val vState = uiState.videoState
-    val totalMs = vState.totalDurationMs
-    val selectedClip = vState.clips.firstOrNull { it.id == uiState.selectedClipId } ?: vState.clips.firstOrNull()
-
-    val availableTabs = remember(uiState.workspaceMode) {
+    val state = uiState.videoState
+    val total = state.totalDurationMs.coerceAtLeast(1L)
+    val clip = state.clips.firstOrNull { it.id == uiState.selectedClipId } ?: state.clips.firstOrNull()
+    var tab by remember { mutableStateOf(VideoToolTab.EDIT) }
+    val tabs = remember(uiState.workspaceMode) {
         VideoToolTab.entries.filter { uiState.workspaceMode == WorkspaceMode.PRO || !it.proOnly }
     }
-    var activeTab by remember { mutableStateOf(VideoToolTab.EDIT) }
-    if (activeTab !in availableTabs) activeTab = VideoToolTab.EDIT
-
-    var scopeMode by remember { mutableStateOf(ScopeMode.HISTOGRAM) }
-    var timelineZoom by remember { mutableFloatStateOf(1f) }
-    var showImportSrtDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(tabs) { if (tab !in tabs) tab = VideoToolTab.EDIT }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var showSrt by remember { mutableStateOf(false) }
     var srtDraft by remember { mutableStateOf("") }
-
-    // Runtime permission launcher for Voiceover recording (RECORD_AUDIO)
-    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onToggleVoiceover()
-        else onStatusMessage("Microphone permission is required for voiceover recording.")
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) onToggleVoiceover() else onStatusMessage("Microphone access is required for recording.")
     }
 
-    // Playhead playback ticker
-    LaunchedEffect(uiState.isPlaying, totalMs) {
-        if (uiState.isPlaying) {
-            while (true) {
-                delay(50)
-                val next = uiState.playheadMs + 50L
-                if (next >= totalMs) {
-                    onSeek(0L)
-                } else {
-                    onSeek(next)
-                }
+    val transport: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(formatTimecode(uiState.playheadMs, state.targetFps), style = MaterialTheme.typography.titleSmall)
+                Text("of ${formatDurationShort(total)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { onSeek(uiState.playheadMs - 100L) }) {
+                Icon(Icons.Default.SkipPrevious, "Back 100 ms")
+            }
+            IconButton(onClick = onTogglePlay, enabled = state.clips.isNotEmpty() && !uiState.exportState.isExporting && !uiState.isRecordingVoiceover,
+                modifier = Modifier.testTag("video_play_pause_button")) {
+                Icon(if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    if (uiState.isPlaying) "Pause preview" else "Play preview", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = { onSeek(uiState.playheadMs + 100L) }) {
+                Icon(Icons.Default.SkipNext, "Forward 100 ms")
+            }
+            IconButton(onClick = onSplitClip, enabled = clip != null, modifier = Modifier.testTag("video_split_button")) {
+                Icon(Icons.Default.ContentCut, "Split at playhead")
+            }
+            IconButton(onClick = onExtractFrame, enabled = clip != null, modifier = Modifier.testTag("video_extract_frame_button")) {
+                Icon(Icons.Default.CameraAlt, "Save source frame")
             }
         }
     }
 
-    val activeCue = remember(vState.subtitles, uiState.playheadMs) {
-        vState.subtitles.firstOrNull { uiState.playheadMs in it.startMs..it.endMs }
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
-        // Top Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("video_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+    val tools: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { maxPanelHeight ->
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                tabs.forEach { item ->
+                    FilterChip(selected = tab == item, onClick = { tab = item },
+                        label = { Text(item.label) }, modifier = Modifier.testTag("video_tab_${item.name.lowercase()}"))
                 }
-                Column(modifier = Modifier.width(108.dp)) {
-                    Text(uiState.activeProject?.title ?: "Video", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${vState.aspectRatio.label} · ${vState.targetFps}fps", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onUndo, enabled = uiState.videoCanUndo) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(R.string.cd_undo))
-                }
-                IconButton(onClick = onRedo, enabled = uiState.videoCanRedo) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(R.string.cd_redo))
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = TrackVideoBlue,
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .clickable(onClick = onOpenExport)
-                        .testTag("video_export_button")
-                ) {
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF0E0E11))
-                        Text("Export", style = MaterialTheme.typography.labelLarge, color = Color(0xFF0E0E11))
-                    }
-                }
-            }
-        }
-
-        // Video Monitor Preview Canvas
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color(0xFF0A0A0D)),
-            contentAlignment = Alignment.Center
-        ) {
-            uiState.videoPreviewFrame?.let { frame ->
-                Image(
-                    bitmap = frame.asImageBitmap(),
-                    contentDescription = stringResource(R.string.cd_video_preview),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(8.dp)
-                )
-            } ?: Text("Import a video clip to begin editing", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            // Active Subtitle Overlay
-            if (activeCue != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 24.dp, vertical = 18.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            when (activeCue.stylePreset) {
-                                "BoldYellow" -> Color.Black.copy(alpha = 0.72f)
-                                "Cinema" -> Color.Transparent
-                                else -> Color.Black.copy(alpha = 0.62f)
-                            }
-                        )
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = activeCue.text,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (activeCue.stylePreset == "BoldYellow") Color(0xFFF5D547) else Color.White
-                    )
-                }
-            }
-
-            // Mode Toggle Top-Left
-            Row(
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 WorkspaceModeToggle(mode = uiState.workspaceMode, onModeChange = onWorkspaceModeChange)
             }
-
-            // Scopes Preview Top-Right when in SCOPES tab
-            if (activeTab == VideoToolTab.SCOPES) {
-                StudioScopeView(
-                    histogram = uiState.videoHistogram,
-                    scopeMode = scopeMode,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .size(width = 132.dp, height = 84.dp)
-                )
-            }
-        }
-
-        // Frame-Accurate Transport Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "${formatTimecode(uiState.playheadMs, vState.targetFps)} / ${formatTimecode(totalMs, vState.targetFps)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onSeek(uiState.playheadMs - 100L) }) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Step back frame", modifier = Modifier.size(20.dp))
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clickable(onClick = onTogglePlay)
-                        .testTag("video_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = MaterialTheme.colorScheme.onPrimary
-                        )
-                    }
-                }
-                IconButton(onClick = { onSeek(uiState.playheadMs + 100L) }) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Step forward frame", modifier = Modifier.size(20.dp))
-                }
-            }
-            Row {
-                IconButton(onClick = onSplitClip, modifier = Modifier.testTag("video_split_button")) {
-                    Icon(Icons.Default.ContentCut, contentDescription = stringResource(R.string.cd_split_clip), modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onExtractFrame, modifier = Modifier.testTag("video_extract_frame_button")) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = "Extract frame PNG", modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-
-        // Multi-Track Visual Timeline (Video, PIP Overlay, Audio/Voiceover, Subtitles)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(148.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                .pointerInput(totalMs) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onSeek((frac * totalMs).toLong())
-                    }
-                }
-        ) {
-            val timelineScroll = rememberScrollState()
-            val trackWidthDp = (380f * timelineZoom).coerceAtLeast(360f).dp
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(timelineScroll)
-                    .padding(vertical = 6.dp, horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                // Track 1: Main Video Clips
-                Row(
-                    modifier = Modifier.width(trackWidthDp).height(34.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    vState.clips.forEach { clip ->
-                        val weight = (clip.effectiveDurationMs.toFloat() / totalMs.coerceAtLeast(1L)).coerceAtLeast(0.12f)
-                        val selected = clip.id == uiState.selectedClipId
-                        Box(
-                            modifier = Modifier
-                                .weight(weight)
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) TrackVideoBlue.copy(alpha = 0.42f) else TrackVideoBlue.copy(alpha = 0.22f))
-                                .border(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else TrackVideoBlue, RoundedCornerShape(6.dp))
-                                .clickable { onSelectClip(clip.id) }
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = "${clip.name} (${formatDurationShort(clip.effectiveDurationMs)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+            Column(Modifier.fillMaxWidth().heightIn(max = maxPanelHeight)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (tab) {
+                    VideoToolTab.EDIT -> {
+                        VideoEditPanel(clip, onSplitClip, onFreezeFrame, onDuplicateClip, onDeleteClip,
+                            onUpdateSelectedClip, zoom) { zoom = it }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onMoveClip(-1) }, enabled = clip != null) { Text("Move earlier") }
+                            OutlinedButton(onClick = { onMoveClip(1) }, enabled = clip != null) { Text("Move later") }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .size(width = 32.dp, height = 34.dp)
-                            .clickable(onClick = onAddClipClick)
-                            .testTag("timeline_add_clip_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Add, contentDescription = "Add clip", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-
-                // Track 2: PIP / Overlay Track
-                Row(
-                    modifier = Modifier
-                        .width(trackWidthDp)
-                        .height(22.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f))
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("PIP", style = MaterialTheme.typography.labelSmall, color = TrackOverlayCyan)
-                    vState.overlayClips.forEach { pip ->
-                        StudioBadge(text = pip.name, color = TrackOverlayCyan)
-                    }
-                    if (vState.overlayClips.isEmpty()) {
-                        Text("No overlays", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-                    }
-                }
-
-                // Track 3: Audio & Voiceover Track with beat sync ticks
-                Box(
-                    modifier = Modifier
-                        .width(trackWidthDp)
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(TrackAudioEmerald.copy(alpha = 0.14f))
-                        .border(0.5.dp, TrackAudioEmerald.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp)
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val mid = size.height / 2f
-                        // Subtle waveform bars
-                        val bars = 64
-                        for (i in 0 until bars) {
-                            val x = i * (w / bars)
-                            val amp = ((kotlin.math.sin(i * 0.7) * 0.5 + 0.5) * 0.75 + 0.15).toFloat() * mid
-                            drawLine(TrackAudioEmerald.copy(alpha = 0.55f), Offset(x, mid - amp), Offset(x, mid + amp), 2f)
-                        }
-                        // Beat markers
-                        vState.audioTracks.flatMap { it.beatSyncMarkersMs }.forEach { bm ->
-                            val bx = (bm.toFloat() / totalMs.coerceAtLeast(1L)) * w
-                            drawCircle(Color(0xFFE8A838), 3.5f, Offset(bx, 4f))
-                        }
-                    }
-                    Text(
-                        text = if (vState.audioTracks.isEmpty()) "Audio / Voiceover Track" else vState.audioTracks.joinToString(" · ") { it.name },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TrackAudioEmerald,
-                        modifier = Modifier.align(Alignment.CenterStart),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Track 4: Subtitles Track
-                Row(
-                    modifier = Modifier
-                        .width(trackWidthDp)
-                        .height(22.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(TrackCaptionViolet.copy(alpha = 0.14f))
-                        .border(0.5.dp, TrackCaptionViolet.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("SRT", style = MaterialTheme.typography.labelSmall, color = TrackCaptionViolet)
-                    vState.subtitles.take(4).forEach { cue ->
-                        Text(cue.text, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (vState.subtitles.isEmpty()) {
-                        Text("Tap Captions tab to add or import .SRT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                    }
-                }
-            }
-
-            // Global Playhead Line
-            val playheadFraction = (uiState.playheadMs.toFloat() / totalMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val px = size.width * playheadFraction
-                drawLine(Color(0xFFE8A838), Offset(px, 0f), Offset(px, size.height), strokeWidth = 3f)
-                drawCircle(Color(0xFFE8A838), 6f, Offset(px, 6f))
-            }
-        }
-
-        // Bottom Tool Dock
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(152.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    when (activeTab) {
-                        VideoToolTab.EDIT -> VideoEditPanel(selectedClip, onSplitClip, onFreezeFrame, onDuplicateClip, onDeleteClip, onUpdateSelectedClip, timelineZoom) { timelineZoom = it }
-                        VideoToolTab.SPEED -> VideoSpeedPanel(selectedClip, onUpdateSelectedClip)
-                        VideoToolTab.COLOR -> VideoColorPanel(vState.colorGrade, onUpdateColorGrade)
-                        VideoToolTab.TRANSITION -> VideoTransitionPanel(selectedClip, onUpdateSelectedClip)
-                        VideoToolTab.OVERLAY -> VideoOverlayPanel(selectedClip, onAddPip, onUpdateSelectedClip)
-                        VideoToolTab.KEYFRAME -> VideoKeyframePanel(selectedClip, onToggleKeyframe)
-                        VideoToolTab.CAPTIONS -> VideoCaptionsPanel(
-                            subtitles = vState.subtitles,
-                            onAddSubtitle = onAddSubtitle,
-                            onDeleteSubtitle = onDeleteSubtitle,
-                            onOpenImportSrt = { showImportSrtDialog = true },
-                            onExportSrt = onExportSrt,
-                            onSpeakTts = onSpeakTts
-                        )
-                        VideoToolTab.AUDIO -> VideoAudioPanel(
-                            eq = vState.equalizer,
-                            isRecording = uiState.isRecordingVoiceover,
-                            onUpdateEq = onUpdateEqualizer,
-                            onRecordClick = {
-                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                if (granted) onToggleVoiceover() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        Text("Output aspect", style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AspectRatioOption.entries.filter { it.ratio != null }.forEach { aspect ->
+                                FilterChip(selected = state.aspectRatio == aspect,
+                                    onClick = { onUpdateProject({ it.copy(aspectRatio = aspect) }, "Aspect ratio") },
+                                    label = { Text(aspect.label) })
                             }
-                        )
-                        VideoToolTab.SCOPES -> VideoScopesPanel(scopeMode) { scopeMode = it }
-                    }
-                }
-
-                // Tool Category Tab Strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    availableTabs.forEach { tab ->
-                        val selected = tab == activeTab
-                        val icon = when (tab) {
-                            VideoToolTab.EDIT -> Icons.Default.ContentCut
-                            VideoToolTab.SPEED -> Icons.Default.Speed
-                            VideoToolTab.COLOR -> Icons.Default.Tune
-                            VideoToolTab.TRANSITION -> Icons.Default.AutoFixHigh
-                            VideoToolTab.OVERLAY -> Icons.Default.Layers
-                            VideoToolTab.KEYFRAME -> Icons.Default.Diamond
-                            VideoToolTab.CAPTIONS -> Icons.Default.ClosedCaption
-                            VideoToolTab.AUDIO -> Icons.Default.Equalizer
-                            VideoToolTab.SCOPES -> Icons.Default.GraphicEq
                         }
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable { activeTab = tab }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("video_tab_${tab.name.lowercase()}"),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(icon, contentDescription = tab.label, modifier = Modifier.size(18.dp), tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(tab.label, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (clip != null) {
+                            StudioSlider("Clip volume", clip.volume * 100f, 0f..100f, defaultValue = 100f,
+                                formatValue = { "%.0f%%".format(it) }) { value ->
+                                onUpdateSelectedClip({ it.copy(volume = value / 100f) }, "Clip volume")
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Mute clip", Modifier.weight(1f))
+                                Switch(checked = clip.isMuted, onCheckedChange = { muted -> onUpdateSelectedClip({ it.copy(isMuted = muted) }, "Mute clip") })
+                            }
                         }
                     }
+                    VideoToolTab.SPEED -> VideoSpeedPanel(clip, onUpdateSelectedClip)
+                    VideoToolTab.COLOR -> VideoColorPanel(state.colorGrade, onUpdateColorGrade)
+                    VideoToolTab.TRANSITION -> VideoTransitionPanel(clip, state.clips.indexOfFirst { it.id == clip?.id } > 0, onUpdateSelectedClip)
+                    VideoToolTab.OVERLAY -> {
+                        Text("Picture-in-picture, chroma key and stabilization are not yet rendered. Existing project settings can be removed to export the supported edit.",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (state.overlayClips.isNotEmpty()) OutlinedButton(onClick = { onUpdateProject({ it.copy(overlayClips = emptyList()) }, "Remove overlays") }) { Text("Clear overlays") }
+                        if (clip?.chromaKeyEnabled == true || clip?.stabilizationEnabled == true) {
+                            OutlinedButton(onClick = { onUpdateSelectedClip({ it.copy(chromaKeyEnabled = false, stabilizationEnabled = false) }, "Clear unsupported effects") }) { Text("Clear clip effects") }
+                        }
+                    }
+                    VideoToolTab.KEYFRAME -> {
+                        Text("Animated keyframe rendering is not yet available.", style = MaterialTheme.typography.bodySmall)
+                        if (clip?.keyframes?.isNotEmpty() == true) OutlinedButton(onClick = { onUpdateSelectedClip({ it.copy(keyframes = emptyList()) }, "Clear keyframes") }) { Text("Clear saved keyframes") }
+                    }
+                    VideoToolTab.CAPTIONS -> {
+                        var title by remember(state.titleOverlayText) { mutableStateOf(state.titleOverlayText) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Video title") }, modifier = Modifier.weight(1f), singleLine = true)
+                            Button(onClick = { onUpdateProject({ it.copy(titleOverlayText = title.trim()) }, "Title") }) { Text("Apply") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Static", "Fade").forEach { animation ->
+                                FilterChip(selected = state.titleAnimation == animation,
+                                    onClick = { onUpdateProject({ it.copy(titleAnimation = animation) }, "Title animation") },
+                                    label = { Text(animation) })
+                            }
+                        }
+                        VideoCaptionsPanel(state.subtitles, onAddSubtitle, onDeleteSubtitle, { showSrt = true }, onExportSrt, onSpeakTts)
+                    }
+                    VideoToolTab.AUDIO -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onAddAudio) { Text("Add audio") }
+                            Button(onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) onToggleVoiceover()
+                                else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }, modifier = Modifier.testTag("record_voiceover_button")) {
+                                Text(if (uiState.isRecordingVoiceover) "Stop recording" else "Voiceover")
+                            }
+                        }
+                        StudioSlider("Master volume", state.masterVolume * 100f, 0f..100f, defaultValue = 100f,
+                            formatValue = { "%.0f%%".format(it) }) { value -> onUpdateProject({ it.copy(masterVolume = value / 100f) }, "Master volume") }
+                        AudioTrackControls(state, onUpdateAudioTrack, onRemoveAudioTrack)
+                        VideoEqualizerControls(state.equalizer, onUpdateEqualizer)
+                    }
+                    VideoToolTab.SCOPES -> Text("Live scopes will be enabled after a decoded-frame measurement path is verified. No simulated waveform or vectorscope is shown.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
     }
 
-    if (showImportSrtDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportSrtDialog = false },
-            title = { Text("Import .SRT Subtitle Text") },
-            text = {
-                OutlinedTextField(
-                    value = srtDraft,
-                    onValueChange = { srtDraft = it },
-                    placeholder = { Text("1\n00:00:01,000 --> 00:00:04,000\nHello world") },
-                    minLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onImportSrt(srtDraft)
-                    showImportSrtDialog = false
-                }) { Text("Import") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportSrtDialog = false }) { Text("Cancel") }
+    BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+        val wide = maxWidth >= 620.dp && maxWidth > maxHeight
+        val panelHeight = (maxHeight * .25f).coerceIn(100.dp, 210.dp)
+        val timelineHeight = (maxHeight * .23f).coerceIn(112.dp, 176.dp)
+        val widePanelHeight = (maxHeight - timelineHeight - 122.dp).coerceAtLeast(90.dp)
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("video_back_button")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.cd_back)) }
+                Column(Modifier.weight(1f)) {
+                    Text(uiState.activeProject?.title ?: "Video editor", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${state.aspectRatio.label} · ${state.clips.size} clips", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onUndo, enabled = uiState.videoCanUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+                IconButton(onClick = onRedo, enabled = uiState.videoCanRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+                Button(onClick = onOpenExport, enabled = state.clips.isNotEmpty() && !uiState.isRecordingVoiceover, modifier = Modifier.testTag("video_export_button").padding(end = 4.dp)) { Text("Export") }
             }
-        )
+            if (wide) {
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    Column(Modifier.weight(1f).fillMaxSize()) {
+                        TimelinePreview(state, uiState.playheadMs, uiState.videoSeekRevision, uiState.isPlaying,
+                            !uiState.exportState.isExporting, onPlaybackPosition, onPlaybackStopped,
+                            Modifier.fillMaxWidth().weight(1f))
+                        transport()
+                    }
+                    Column(Modifier.weight(1f).fillMaxSize()) {
+                        EditorTimeline(state, uiState.selectedClipId, uiState.playheadMs, zoom, onAddClipClick, onSelectClip, onSeek, Modifier.fillMaxWidth().height(timelineHeight))
+                        tools(widePanelHeight)
+                    }
+                }
+            } else {
+                TimelinePreview(state, uiState.playheadMs, uiState.videoSeekRevision, uiState.isPlaying,
+                    !uiState.exportState.isExporting, onPlaybackPosition, onPlaybackStopped,
+                    Modifier.fillMaxWidth().weight(1f))
+                transport()
+                EditorTimeline(state, uiState.selectedClipId, uiState.playheadMs, zoom, onAddClipClick, onSelectClip, onSeek, Modifier.fillMaxWidth().height(timelineHeight))
+                tools(panelHeight)
+            }
+        }
     }
+
+    if (showSrt) AlertDialog(onDismissRequest = { showSrt = false },
+        title = { Text("Import SRT") },
+        text = { OutlinedTextField(value = srtDraft, onValueChange = { srtDraft = it }, minLines = 4, label = { Text("Paste subtitle text") }) },
+        confirmButton = { TextButton(onClick = { onImportSrt(srtDraft); showSrt = false; srtDraft = "" }) { Text("Import") } },
+        dismissButton = { TextButton(onClick = { showSrt = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun EditorTimeline(state: VideoProjectState, selected: String?, timeMs: Long, zoom: Float,
+    onAdd: () -> Unit, onSelect: (String) -> Unit, onSeek: (Long) -> Unit, modifier: Modifier) {
+    val total = state.totalDurationMs.coerceAtLeast(1L)
+    Column(modifier.background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Slider(value = timeMs.coerceIn(0, total).toFloat(), onValueChange = { onSeek(it.toLong()) },
+                valueRange = 0f..total.toFloat(), modifier = Modifier.weight(1f).semantics { contentDescription = "Timeline playhead" })
+            IconButton(onClick = onAdd, modifier = Modifier.testTag("timeline_add_clip_button")) { Icon(Icons.Default.Add, "Add video clip") }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val contentWidth = maxWidth * zoom.coerceIn(1f, 4f)
+            val horizontal = rememberScrollState()
+            val vertical = rememberScrollState()
+            Box(Modifier.fillMaxSize().horizontalScroll(horizontal).verticalScroll(vertical)) {
+                Column(Modifier.width(contentWidth), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth().height(32.dp)) {
+                        state.clips.forEach { clip ->
+                            Box(Modifier.weight(clip.effectiveDurationMs.coerceAtLeast(1L).toFloat()).fillMaxSize()
+                                .padding(end = 1.dp).clip(RoundedCornerShape(5.dp))
+                                .background(if (clip.id == selected) TrackVideoBlue else TrackVideoBlue.copy(alpha = .45f))
+                                .clickable { onSelect(clip.id) }.padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                                Text(clip.name, style = MaterialTheme.typography.labelSmall,
+                                    color = if (clip.id == selected) Color.Black else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    state.audioTracks.forEach { track ->
+                        val start = (track.startMs.toDouble() / total).coerceIn(0.0, 1.0).toFloat()
+                        val span = (track.durationMs.toDouble() / total).coerceIn(0.0, (1f-start).toDouble()).toFloat()
+                        Box(Modifier.fillMaxWidth().height(23.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))) {
+                            if (span > 0f) Box(Modifier.offset(x = contentWidth * start).width(contentWidth * span).fillMaxSize()
+                                .clip(RoundedCornerShape(4.dp)).background(TrackAudioEmerald.copy(alpha = if (track.isMuted) .25f else .75f))
+                                .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                                Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                            }
+                        }
+                    }
+                    if (state.subtitles.isNotEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(23.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(4.dp))) {
+                            state.subtitles.forEach { cue ->
+                                val start = (cue.startMs.toDouble() / total).coerceIn(0.0, 1.0).toFloat()
+                                val span = ((cue.endMs - cue.startMs).toDouble() / total).coerceIn(0.0, (1f-start).toDouble()).toFloat()
+                                if (span > 0f) Box(Modifier.offset(x = contentWidth * start).width(contentWidth * span).height(23.dp)
+                                    .clip(RoundedCornerShape(4.dp)).background(TrackCaptionViolet.copy(alpha = .8f)).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                                    Text(cue.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+                Canvas(Modifier.matchParentSize()) {
+                    val x = size.width * (timeMs.toFloat() / total).coerceIn(0f, 1f)
+                    drawLine(Color(0xFFFFB74D), Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioTrackControls(state: VideoProjectState, onUpdate: (String, (AudioTrackItem) -> AudioTrackItem) -> Unit, onRemove: (String) -> Unit) {
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    if (state.audioTracks.isEmpty()) {
+        Text("Add audio or record a voiceover to mix with the clip audio.", style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    val track = state.audioTracks.firstOrNull { it.id == selectedId } ?: state.audioTracks.first()
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        state.audioTracks.forEach { item ->
+            FilterChip(selected = item.id == track.id, onClick = { selectedId = item.id }, label = { Text(item.name) })
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(track.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text("Mute")
+        Switch(checked = track.isMuted, onCheckedChange = { v -> onUpdate(track.id) { it.copy(isMuted = v) } })
+        IconButton(onClick = { onRemove(track.id) }) { Icon(Icons.Default.Delete, "Remove audio track") }
+    }
+    val total = state.totalDurationMs
+    StudioSlider("Track volume", track.volume * 100f, 0f..100f, defaultValue = 85f, formatValue = { "%.0f%%".format(it) }) { v ->
+        onUpdate(track.id) { it.copy(volume = v / 100f) }
+    }
+    if (total > 1L) StudioSlider("Start on timeline", track.startMs.toFloat(), 0f..(total - 1L).toFloat(),
+        formatValue = { formatDurationShort(it.toLong()) }) { value ->
+        val start = value.toLong()
+        onUpdate(track.id) { it.copy(startMs = start, durationMs = minOf(it.durationMs, total - start).coerceAtLeast(1L)) }
+    }
+    if (track.sourceDurationMs > 1L) StudioSlider("Source trim in", track.sourceStartMs.toFloat(), 0f..(track.sourceDurationMs - 1L).toFloat(),
+        formatValue = { formatDurationShort(it.toLong()) }) { value ->
+        val start = value.toLong()
+        onUpdate(track.id) { it.copy(sourceStartMs = start, durationMs = minOf(it.durationMs, it.sourceDurationMs - start).coerceAtLeast(1)) }
+    }
+    val maxLength = minOf(track.sourceDurationMs - track.sourceStartMs, total - track.startMs).coerceAtLeast(1L)
+    if (maxLength > 1L) StudioSlider("Track length", track.durationMs.toFloat().coerceAtMost(maxLength.toFloat()), 1f..maxLength.toFloat(),
+        formatValue = { formatDurationShort(it.toLong()) }) { v -> onUpdate(track.id) { it.copy(durationMs = v.toLong()) } }
+    val fadeLimit = track.durationMs.coerceIn(1L, 5000L).toFloat()
+    StudioSlider("Fade in", track.fadeInMs.toFloat().coerceAtMost(fadeLimit), 0f..fadeLimit, formatValue = { "%.1fs".format(it/1000f) }) { v -> onUpdate(track.id) { it.copy(fadeInMs = v.toLong()) } }
+    StudioSlider("Fade out", track.fadeOutMs.toFloat().coerceAtMost(fadeLimit), 0f..fadeLimit, formatValue = { "%.1fs".format(it/1000f) }) { v -> onUpdate(track.id) { it.copy(fadeOutMs = v.toLong()) } }
+    if (track.autoDucking || track.noiseReduction != 0f) OutlinedButton(onClick = { onUpdate(track.id) { it.copy(autoDucking = false, noiseReduction = 0f) } }) { Text("Clear unimplemented audio effects") }
+}
+
+@Composable
+private fun VideoEqualizerControls(eq: EqualizerState, onUpdate: ((EqualizerState) -> EqualizerState) -> Unit) {
+    Text("Timeline equalizer", style = MaterialTheme.typography.titleSmall)
+    fun db(v: Float) = "%+.1f dB".format(v)
+    StudioSlider("60 Hz", eq.band60Hz, -12f..12f, formatValue = ::db) { v -> onUpdate { it.copy(band60Hz = v) } }
+    StudioSlider("230 Hz", eq.band230Hz, -12f..12f, formatValue = ::db) { v -> onUpdate { it.copy(band230Hz = v) } }
+    StudioSlider("910 Hz", eq.band910Hz, -12f..12f, formatValue = ::db) { v -> onUpdate { it.copy(band910Hz = v) } }
+    StudioSlider("3.6 kHz", eq.band3_6kHz, -12f..12f, formatValue = ::db) { v -> onUpdate { it.copy(band3_6kHz = v) } }
+    StudioSlider("14 kHz", eq.band14kHz, -12f..12f, formatValue = ::db) { v -> onUpdate { it.copy(band14kHz = v) } }
 }
 
 @Composable
@@ -619,17 +474,15 @@ private fun VideoEditPanel(
             OutlinedButton(onClick = onSplit) { Text("Split") }
             OutlinedButton(onClick = onFreeze) { Text("Freeze 2s") }
             OutlinedButton(onClick = onDup) { Text("Duplicate") }
-            OutlinedButton(onClick = { onUpdateClip({ it.copy(isReversed = !it.isReversed) }, "Reverse") }) {
-                Text(if (clip?.isReversed == true) "Reversed ✓" else "Reverse")
-            }
+            if (clip?.isReversed == true) OutlinedButton(onClick = { onUpdateClip({ it.copy(isReversed = false) }, "Clear reverse") }) { Text("Clear reverse") }
             OutlinedButton(onClick = onDelete) { Text("Delete") }
         }
-        if (clip != null && !clip.isFreezeFrame) {
-            StudioSlider("Trim In", clip.trimStartMs.toFloat(), 0f..(clip.sourceDurationMs - 300L).coerceAtLeast(100L).toFloat(), defaultValue = 0f, formatValue = { formatDurationShort(it.toLong()) }) { v ->
-                onUpdateClip({ it.copy(trimStartMs = v.toLong().coerceAtMost(it.trimEndMs - 250L)) }, "Trim In")
+        if (clip != null && !clip.isFreezeFrame && clip.sourceDurationMs > 250L) {
+            StudioSlider("Trim In", clip.trimStartMs.toFloat(), 0f..(clip.sourceDurationMs - 250L).toFloat(), defaultValue = 0f, formatValue = { formatDurationShort(it.toLong()) }) { v ->
+                onUpdateClip({ it.copy(trimStartMs = v.toLong().coerceIn(0L, (it.trimEndMs - 250L).coerceAtLeast(0L))) }, "Trim In")
             }
-            StudioSlider("Trim Out", clip.trimEndMs.toFloat(), 300f..clip.sourceDurationMs.coerceAtLeast(400L).toFloat(), defaultValue = clip.sourceDurationMs.toFloat(), formatValue = { formatDurationShort(it.toLong()) }) { v ->
-                onUpdateClip({ it.copy(trimEndMs = v.toLong().coerceAtLeast(it.trimStartMs + 250L)) }, "Trim Out")
+            StudioSlider("Trim Out", clip.trimEndMs.toFloat(), 250f..clip.sourceDurationMs.toFloat(), defaultValue = clip.sourceDurationMs.toFloat(), formatValue = { formatDurationShort(it.toLong()) }) { v ->
+                onUpdateClip({ it.copy(trimEndMs = v.toLong().coerceIn((it.trimStartMs + 250L).coerceAtMost(it.sourceDurationMs), it.sourceDurationMs)) }, "Trim Out")
             }
         }
         StudioSlider("Timeline Zoom", zoom, 1f..4f, defaultValue = 1f, formatValue = { "%.1f×".format(it) }, onValueChange = onZoomChange)
@@ -642,13 +495,13 @@ private fun VideoSpeedPanel(
     onUpdateClip: ((VideoClipItem) -> VideoClipItem, String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Speed & Curve Ramp", style = MaterialTheme.typography.titleSmall)
+        Text("Playback speed", style = MaterialTheme.typography.titleSmall)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SpeedRampPreset.entries.forEach { preset ->
                 FilterChip(
                     selected = clip?.speedRamp == preset,
                     onClick = { onUpdateClip({ it.copy(speed = preset.speedMultiplier, speedRamp = preset) }, "Speed ${preset.label}") },
-                    label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
+                    label = { Text(if (preset == SpeedRampPreset.MONTAGE || preset == SpeedRampPreset.HERO) "${preset.speedMultiplier}×" else preset.label, style = MaterialTheme.typography.labelSmall) }
                 )
             }
         }
@@ -670,6 +523,10 @@ private fun VideoColorPanel(
         StudioSlider("Contrast", grade.contrast, -100f..100f) { v -> onUpdate { it.copy(contrast = v) } }
         StudioSlider("Saturation", grade.saturation, -100f..100f) { v -> onUpdate { it.copy(saturation = v) } }
         StudioSlider("Temperature", grade.temperature, -100f..100f) { v -> onUpdate { it.copy(temperature = v) } }
+        StudioSlider("Tint", grade.tint, -100f..100f) { v -> onUpdate { it.copy(tint = v) } }
+        StudioSlider("Highlights", grade.highlights, -100f..100f) { v -> onUpdate { it.copy(highlights = v) } }
+        StudioSlider("Shadows", grade.shadows, -100f..100f) { v -> onUpdate { it.copy(shadows = v) } }
+        if (grade.denoise != 0f) OutlinedButton(onClick = { onUpdate { it.copy(denoise = 0f) } }) { Text("Clear unsupported denoise") }
         StudioSlider("Vignette", grade.vignette, -100f..100f) { v -> onUpdate { it.copy(vignette = v) } }
     }
 }
@@ -677,76 +534,27 @@ private fun VideoColorPanel(
 @Composable
 private fun VideoTransitionPanel(
     clip: VideoClipItem?,
+    hasPrevious: Boolean,
     onUpdateClip: ((VideoClipItem) -> VideoClipItem, String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Transition In", style = MaterialTheme.typography.titleSmall)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TransitionType.entries.forEach { t ->
-                FilterChip(
-                    selected = clip?.transitionIn == t,
-                    onClick = { onUpdateClip({ it.copy(transitionIn = t) }, "Transition ${t.label}") },
-                    label = { Text(t.label, style = MaterialTheme.typography.labelSmall) }
-                )
+        if (!hasPrevious) Text("Select the second or a later clip to set its incoming transition.", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(TransitionType.NONE, TransitionType.DIP_TO_BLACK).forEach { transition ->
+                FilterChip(selected = clip?.transitionIn == transition, enabled = hasPrevious,
+                    onClick = { onUpdateClip({ it.copy(transitionIn = transition) }, "Transition") },
+                    label = { Text(transition.label) })
             }
         }
-        if (clip != null && clip.transitionIn != TransitionType.NONE) {
-            StudioSlider("Duration", clip.transitionDurationMs.toFloat(), 150f..2000f, defaultValue = 500f, formatValue = { "%.0f ms".format(it) }) { v ->
-                onUpdateClip({ it.copy(transitionDurationMs = v.toLong()) }, "Transition Dur")
+        if (hasPrevious && clip?.transitionIn == TransitionType.DIP_TO_BLACK) {
+            StudioSlider("Dip duration", clip.transitionDurationMs.toFloat(), 100f..4000f, defaultValue = 500f,
+                formatValue = { "%.1fs".format(it / 1000f) }) { value ->
+                onUpdateClip({ it.copy(transitionDurationMs = value.toLong()) }, "Dip duration")
             }
+            Text("Video fades to black at the cut; clip timing and audio stay unchanged.", style = MaterialTheme.typography.bodySmall)
         }
-    }
-}
-
-@Composable
-private fun VideoOverlayPanel(
-    clip: VideoClipItem?,
-    onAddPip: () -> Unit,
-    onUpdateClip: ((VideoClipItem) -> VideoClipItem, String) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onAddPip) { Text("Add PIP Layer") }
-            if (clip != null) {
-                FilterChip(
-                    selected = clip.stabilizationEnabled,
-                    onClick = { onUpdateClip({ it.copy(stabilizationEnabled = !it.stabilizationEnabled) }, "Stabilize") },
-                    label = { Text("Stabilize") }
-                )
-            }
-        }
-        if (clip != null) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Chroma Key (Green Screen)", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = clip.chromaKeyEnabled, onCheckedChange = { v -> onUpdateClip({ it.copy(chromaKeyEnabled = v) }, "Chroma Key") })
-            }
-            if (clip.chromaKeyEnabled) {
-                StudioSlider("Key Similarity", clip.chromaKeySimilarity * 100f, 5f..70f, defaultValue = 32f, formatValue = { "%.0f%%".format(it) }) { v ->
-                    onUpdateClip({ it.copy(chromaKeySimilarity = v / 100f) }, "Key Sim")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoKeyframePanel(
-    clip: VideoClipItem?,
-    onToggleKeyframe: () -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Motion Keyframes (${clip?.keyframes?.size ?: 0})", style = MaterialTheme.typography.titleSmall)
-            Button(onClick = onToggleKeyframe, modifier = Modifier.testTag("toggle_keyframe_button")) {
-                Icon(Icons.Default.Diamond, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Add / Toggle")
-            }
-        }
-        Text("Place playhead where you want motion emphasis and tap Add/Toggle to store keyframe scale & opacity.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        clip?.keyframes?.forEach { kf ->
-            StudioBadge(text = "@ ${formatTimecode(kf.timeMs)} · ${"%.2f".format(kf.scale)}× (${kf.easing})", color = TrackVideoBlue)
-        }
+        if (hasPrevious && clip != null && clip.transitionIn !in setOf(TransitionType.NONE, TransitionType.DIP_TO_BLACK))
+            Text("This saved transition is not rendered yet. Select Cut or Dip Black to export.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -795,42 +603,3 @@ private fun VideoCaptionsPanel(
     }
 }
 
-@Composable
-private fun VideoAudioPanel(
-    eq: EqualizerState,
-    isRecording: Boolean,
-    onUpdateEq: ((EqualizerState) -> EqualizerState) -> Unit,
-    onRecordClick: () -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("5-Band Equalizer & Voiceover", style = MaterialTheme.typography.titleSmall)
-            Button(onClick = onRecordClick, modifier = Modifier.testTag("record_voiceover_button")) {
-                Icon(if (isRecording) Icons.Default.Stop else Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (isRecording) "Stop Rec" else "Voiceover")
-            }
-        }
-        StudioSlider("60 Hz Sub", eq.band60Hz, -12f..12f, formatValue = { "%+.1f dB".format(it) }) { v -> onUpdateEq { it.copy(band60Hz = v) } }
-        StudioSlider("230 Hz Warmth", eq.band230Hz, -12f..12f, formatValue = { "%+.1f dB".format(it) }) { v -> onUpdateEq { it.copy(band230Hz = v) } }
-        StudioSlider("910 Hz Vocal", eq.band910Hz, -12f..12f, formatValue = { "%+.1f dB".format(it) }) { v -> onUpdateEq { it.copy(band910Hz = v) } }
-        StudioSlider("3.6 kHz Presence", eq.band3_6kHz, -12f..12f, formatValue = { "%+.1f dB".format(it) }) { v -> onUpdateEq { it.copy(band3_6kHz = v) } }
-        StudioSlider("14 kHz Air", eq.band14kHz, -12f..12f, formatValue = { "%+.1f dB".format(it) }) { v -> onUpdateEq { it.copy(band14kHz = v) } }
-    }
-}
-
-@Composable
-private fun VideoScopesPanel(
-    scopeMode: ScopeMode,
-    onChange: (ScopeMode) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Live Broadcast Video Scopes", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScopeMode.entries.forEach { mode ->
-                FilterChip(selected = scopeMode == mode, onClick = { onChange(mode) }, label = { Text(mode.label) })
-            }
-        }
-        Text("Displayed in the upper-right corner of the video monitor while grading.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}

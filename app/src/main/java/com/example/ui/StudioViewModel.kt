@@ -63,6 +63,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -101,6 +106,7 @@ data class StudioUiState(
     val selectedClipId: String? = null,
     val selectedSubtitleId: String? = null,
     val playheadMs: Long = 0L,
+    val videoSeekRevision: Long = 0L,
     val isPlaying: Boolean = false,
     val videoCanUndo: Boolean = false,
     val videoCanRedo: Boolean = false,
@@ -124,10 +130,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackControllerInitialized = false
     val playbackController by lazy {
         playbackControllerInitialized = true
-        com.example.engine.UnifiedPlaybackController(application).also { controller ->
-            controller.setPositionPersistenceListener { track, pos ->
-                com.example.engine.MediaLibraryEngine.recordPlaybackPosition(application, track, pos)
-            }
+        com.example.engine.PlaybackRuntime.acquireUi(application).also { controller ->
             viewModelScope.launch {
                 controller.state.collect { _playbackState.value = it }
             }
@@ -157,12 +160,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val settings: StateFlow<StudioSettings> = preferences.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioSettings())
 
+    private val continuousPhotoLabels = setOf("Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks",
+        "Temp", "Tint", "Vibrance", "Saturation", "Clarity", "Sharpen", "Denoise", "Grain", "Fade", "Vignette",
+        "Straighten", "Perspective H", "Perspective V", "Portrait", "Deblur", "Frame Width", "Frame Radius",
+        "Double Exposure", "BG Tolerance")
     private var photoHistory = HistoryManager(PhotoEditState())
     private var videoHistory = HistoryManager(VideoProjectState())
     private var photoRenderJob: Job? = null
+    private var photoLoadJob: Job? = null
+    private val photoRenderMutex = Mutex()
     private var autosaveJob: Job? = null
     private var voiceRecorder: MediaRecorder? = null
     private var voiceFile: File? = null
+    private var voiceStartMs: Long = 0L
+    private var voiceProjectId: String? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -182,14 +193,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             seedSampleProjectsIfEmpty()
         }
         initTts(application)
-        viewModelScope.launch {
-            while (true) {
-                delay(1000)
-                if (playbackControllerInitialized && playbackController.state.value.sleepTimerRemainingSec > 0) {
-                    playbackController.tickSleepTimerOneSecond()
-                }
-            }
-        }
     }
 
     private fun initTts(app: Application) {
@@ -221,7 +224,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             repository.saveProject(
                 StudioProject(
                     id = "starter_coastal",
-                    title = "Coastal Dusk RAW",
+                    title = "Coastal Dusk",
                     kind = ProjectKind.PHOTO,
                     sourceUri = "",
                     sampleDrawableName = "img_sample_editorial",
@@ -229,7 +232,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAtMs = now - 1800_000L,
                     isAutosaveDirty = false,
                     stateJson = repository.encodePhotoState(landscapeState),
-                    formatTag = "DNG/RAW"
+                    formatTag = "JPEG"
                 )
             )
             repository.saveProject(
@@ -246,45 +249,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     formatTag = "JPEG"
                 )
             )
-            val sampleVideo = VideoProjectState(
-                clips = listOf(
-                    VideoClipItem(
-                        id = "clip_1",
-                        name = "Intro — Basalt Coast",
-                        sourceUri = "",
-                        sampleDrawableName = "img_sample_editorial",
-                        sourceDurationMs = 6000L,
-                        trimEndMs = 6000L,
-                        transitionIn = TransitionType.CROSS_DISSOLVE
-                    ),
-                    VideoClipItem(
-                        id = "clip_2",
-                        name = "Cut — Studio Loft",
-                        sourceUri = "",
-                        sampleDrawableName = "img_sample_portrait",
-                        sourceDurationMs = 5000L,
-                        trimEndMs = 5000L,
-                        transitionIn = TransitionType.SLIDE_LEFT
-                    )
-                ),
-                subtitles = listOf(
-                    SubtitleCue("sub_1", 1, 500L, 3200L, "Golden hour over basalt stacks"),
-                    SubtitleCue("sub_2", 2, 6200L, 9400L, "Captured on natural window key light")
-                ),
-                audioTracks = listOf(
-                    AudioTrackItem(
-                        id = "aud_bed",
-                        name = "Ambient Room Tone",
-                        sourceUri = "",
-                        startMs = 0L,
-                        durationMs = 11000L,
-                        volume = 0.6f,
-                        autoDucking = true,
-                        beatSyncMarkersMs = listOf(1000L, 2500L, 4000L, 6000L, 8000L, 9500L)
-                    )
-                ),
-                aspectRatio = AspectRatioOption.R_16_9
-            )
+            val sampleVideo = com.example.model.starterVideoProject()
             repository.saveProject(
                 StudioProject(
                     id = "starter_reel",
@@ -296,7 +261,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAtMs = now - 9000_000L,
                     isAutosaveDirty = false,
                     stateJson = repository.encodeVideoState(sampleVideo),
-                    formatTag = "MP4/4K"
+                    formatTag = "Image sequence"
                 )
             )
         }
@@ -305,6 +270,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Navigation & Workspace Mode ---
 
     fun navigateTo(dest: StudioDestination) {
+        if (dest != StudioDestination.VIDEO_EDITOR && _uiState.value.isRecordingVoiceover) stopVoiceoverRecording()
         _uiState.update { it.copy(destination = dest, isPlaying = false) }
     }
 
@@ -357,88 +323,115 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun handleIncomingIntent(intent: android.content.Intent?) {
-        val app = getApplication<Application>()
-        val route = com.example.engine.IntentRouter.parse(intent) { uri ->
-            runCatching { app.contentResolver.getType(uri) }.getOrNull()
-        } ?: return
+    private var incomingIntentJob: Job? = null
 
-        com.example.engine.DiagnosticLogger.info("Intent", "route", "Routed external intent: ${route.javaClass.simpleName}")
-        when (route) {
-            is com.example.engine.IncomingMediaRoute.OpenPhoto -> importPhotoUri(route.uri)
-            is com.example.engine.IncomingMediaRoute.OpenVideo -> {
-                if (route.forEdit) {
-                    importVideoUri(route.uri)
-                } else {
+    fun handleIncomingIntent(intent: android.content.Intent?) {
+        if (intent == null || intent.action !in setOf(android.content.Intent.ACTION_VIEW, android.content.Intent.ACTION_EDIT,
+                android.content.Intent.ACTION_SEND, android.content.Intent.ACTION_SEND_MULTIPLE)) return
+        incomingIntentJob?.cancel()
+        incomingIntentJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val route = withContext(Dispatchers.IO) {
+                com.example.engine.IntentRouter.parse(intent) { uri -> app.contentResolver.getType(uri) }
+            }
+            if (route == null) {
+                postMessage("This shared file type or link is not supported.")
+                return@launch
+            }
+            com.example.engine.DiagnosticLogger.info("Intent", "route", "Routed external intent: " + route.javaClass.simpleName)
+            suspend fun makeItem(uri: Uri, kind: String): com.example.model.MediaTrackItem? = withContext(Dispatchers.IO) {
+                try {
+                    if (uri.scheme == "file") {
+                        // Legacy file URLs must refer to public primary shared storage, not private app paths.
+                        val path = File(uri.path ?: return@withContext null).canonicalFile
+                        val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+                        if (!path.path.startsWith(root.path + File.separator) ||
+                            path.path.startsWith(File(root, "Android").path + File.separator)) return@withContext null
+                    }
+                    app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { } ?: return@withContext null
+                    if (uri.scheme == "content" &&
+                        (intent.flags and android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0)) {
+                        runCatching {
+                            app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    }
+                    val name = runCatching {
+                        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast("/") ?: "Shared media"
+                    val mime = com.example.engine.IntentRouter.resolveMime(uri, intent.type) { app.contentResolver.getType(it) }
                     val item = com.example.model.MediaTrackItem(
-                        id = "ext_${UUID.randomUUID().toString().take(6)}",
-                        title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Video",
-                        artist = "External",
-                        uri = route.uri.toString(),
-                        isVideo = true,
-                        folderLabel = "External"
+                        id = uri.toString(), title = name.substringBeforeLast('.'), artist = "Shared",
+                        uri = uri.toString(), isVideo = kind == "video", folderLabel = "External",
+                        mimeType = mime.takeIf { it.startsWith("$kind/") } ?: "$kind/*"
                     )
                     com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
-                    playbackController.playTrack(item, com.example.model.PlaybackMode.VIDEO, replaceQueue = true)
-                    navigateTo(StudioDestination.VIDEO_PLAYER)
+                    com.example.engine.MediaLibraryEngine.state.value.items.firstOrNull { it.uri == item.uri } ?: item
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.example.engine.DiagnosticLogger.warn("Intent", "readMedia", "Shared media unavailable: " + e.javaClass.simpleName)
+                    null
                 }
             }
-            is com.example.engine.IncomingMediaRoute.OpenAudio -> {
-                val item = com.example.model.MediaTrackItem(
-                    id = "ext_${UUID.randomUUID().toString().take(6)}",
-                    title = route.uri.lastPathSegment?.substringAfterLast("/") ?: "External Audio",
-                    artist = "External",
-                    uri = route.uri.toString(),
-                    isVideo = false,
-                    folderLabel = "External"
-                )
-                com.example.engine.MediaLibraryEngine.registerExternalItem(app, item)
-                playbackController.playTrack(item, com.example.model.PlaybackMode.AUDIO_ONLY, replaceQueue = true)
-                navigateTo(StudioDestination.AUDIO_PLAYER)
+            suspend fun queue(uris: List<Uri>, kind: String): List<com.example.model.MediaTrackItem> {
+                val items = uris.mapNotNull { makeItem(it, kind) }
+                if (items.size < uris.size) postMessage("${uris.size - items.size} shared file(s) could not be opened. Check file access.")
+                return items
             }
-            is com.example.engine.IncomingMediaRoute.OpenMultipleVideos -> {
-                val queue = route.uris.mapIndexed { i, u ->
-                    com.example.model.MediaTrackItem("extv_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Video ${i + 1}", "Shared", u.toString(), isVideo = true, folderLabel = "Shared")
+            fun play(items: List<com.example.model.MediaTrackItem>, video: Boolean) {
+                if (items.isEmpty()) return
+                val mode = if (video) com.example.model.PlaybackMode.VIDEO else com.example.model.PlaybackMode.AUDIO_ONLY
+                playbackController.setQueueAndPlay(items, 0, mode)
+                navigateTo(if (video) StudioDestination.VIDEO_PLAYER else StudioDestination.AUDIO_PLAYER)
+            }
+            when (route) {
+                is com.example.engine.IncomingMediaRoute.OpenPhoto -> {
+                    if (queue(listOf(route.uri), "image").isNotEmpty()) importPhotoUri(route.uri)
                 }
-                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.VIDEO)
-                navigateTo(StudioDestination.VIDEO_PLAYER)
-            }
-            is com.example.engine.IncomingMediaRoute.OpenMultipleAudio -> {
-                val queue = route.uris.mapIndexed { i, u ->
-                    com.example.model.MediaTrackItem("exta_$i", u.lastPathSegment?.substringAfterLast("/") ?: "Track ${i + 1}", "Shared", u.toString(), isVideo = false, folderLabel = "Shared")
+                is com.example.engine.IncomingMediaRoute.OpenVideo -> {
+                    val items = queue(listOf(route.uri), "video")
+                    if (items.isNotEmpty()) {
+                        if (route.forEdit) importVideoUri(route.uri) else play(items, true)
+                    }
                 }
-                playbackController.setQueueAndPlay(queue, 0, com.example.model.PlaybackMode.AUDIO_ONLY)
-                navigateTo(StudioDestination.AUDIO_PLAYER)
-            }
-            is com.example.engine.IncomingMediaRoute.OpenMultiplePhotos -> {
-                importPhotoUri(route.uris.first())
-                postMessage("Opened first of ${route.uris.size} shared photos (use Collage for multi-photo layouts).")
+                is com.example.engine.IncomingMediaRoute.OpenAudio -> play(queue(listOf(route.uri), "audio"), false)
+                is com.example.engine.IncomingMediaRoute.OpenMultipleVideos -> play(queue(route.uris, "video"), true)
+                is com.example.engine.IncomingMediaRoute.OpenMultipleAudio -> play(queue(route.uris, "audio"), false)
+                is com.example.engine.IncomingMediaRoute.OpenMultiplePhotos -> {
+                    if (queue(route.uris, "image").isNotEmpty()) navigateTo(StudioDestination.MEDIA_LIBRARY)
+                }
+                is com.example.engine.IncomingMediaRoute.OpenMixed -> {
+                    val count = queue(route.videos, "video").size + queue(route.audio, "audio").size + queue(route.photos, "image").size
+                    if (count > 0) navigateTo(StudioDestination.MEDIA_LIBRARY)
+                }
             }
         }
     }
 
-    fun importVideoUri(uri: Uri) {
+    private suspend fun inspectVideo(uri: Uri): com.example.engine.VideoTimelineEngine.SourceInfo? {
         val app = getApplication<Application>()
-        viewModelScope.launch {
-            val durationMs = withContext(Dispatchers.IO) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(app, uri)
-                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 8000L
-                } catch (_: Throwable) {
-                    8000L
-                } finally {
-                    try { r.release() } catch (_: Throwable) {}
-                }
+        return try {
+            withContext(Dispatchers.IO) {
+                try { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+                com.example.engine.VideoTimelineEngine.probe(app, uri).takeIf { it.hasVideo && it.durationMs > 0L }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+    fun importVideoUri(uri: Uri) {
+        viewModelScope.launch {
+            val info = inspectVideo(uri)
+            if (info == null) { postMessage("Cannot read this video or determine its duration."); return@launch }
             val now = System.currentTimeMillis()
             val clip = VideoClipItem(
-                id = "clip_${UUID.randomUUID().toString().take(6)}",
+                id = "clip_${UUID.randomUUID().toString().take(8)}",
                 name = "Clip 1",
                 sourceUri = uri.toString(),
-                sourceDurationMs = durationMs.coerceAtLeast(500L),
+                sourceDurationMs = info.durationMs,
                 trimStartMs = 0L,
-                trimEndMs = durationMs.coerceAtLeast(500L)
+                trimEndMs = info.durationMs
             )
             val vState = VideoProjectState(clips = listOf(clip))
             val project = StudioProject(
@@ -451,7 +444,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAtMs = now,
                 isAutosaveDirty = true,
                 stateJson = repository.encodeVideoState(vState),
-                formatTag = "MP4"
+                formatTag = "Video"
             )
             repository.saveProject(project)
             openProject(project)
@@ -459,28 +452,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun appendVideoClipUri(uri: Uri) {
-        val app = getApplication<Application>()
+        val projectId = _uiState.value.activeProject?.id ?: return
         viewModelScope.launch {
-            val durationMs = withContext(Dispatchers.IO) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(app, uri)
-                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 6000L
-                } catch (_: Throwable) {
-                    6000L
-                } finally {
-                    try { r.release() } catch (_: Throwable) {}
-                }
-            }
+            val info = inspectVideo(uri)
+            if (info == null) { postMessage("Cannot read this video or determine its duration."); return@launch }
+            if (_uiState.value.activeProject?.id != projectId) return@launch
             val cur = _uiState.value.videoState
             val newClip = VideoClipItem(
-                id = "clip_${UUID.randomUUID().toString().take(6)}",
+                id = "clip_${UUID.randomUUID().toString().take(8)}",
                 name = "Clip ${cur.clips.size + 1}",
                 sourceUri = uri.toString(),
-                sourceDurationMs = durationMs.coerceAtLeast(500L),
+                sourceDurationMs = info.durationMs,
                 trimStartMs = 0L,
-                trimEndMs = durationMs.coerceAtLeast(500L),
-                transitionIn = TransitionType.CROSS_DISSOLVE
+                trimEndMs = info.durationMs,
+                transitionIn = TransitionType.NONE
             )
             commitVideoState(cur.copy(clips = cur.clips + newClip), "Add Clip")
             _uiState.update { it.copy(selectedClipId = newClip.id) }
@@ -509,6 +494,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openProject(project: StudioProject) {
+        photoRenderJob?.cancel()
+        photoLoadJob?.cancel()
         val app = getApplication<Application>()
         if (project.kind == ProjectKind.PHOTO) {
             val state = repository.decodePhotoState(project.stateJson) ?: PhotoEditState()
@@ -518,6 +505,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     destination = StudioDestination.PHOTO_EDITOR,
                     activeProject = project,
                     photoState = state,
+                    photoOriginalBitmap = null,
+                    photoRenderedBitmap = null,
                     photoCanUndo = false,
                     photoCanRedo = false,
                     photoHistoryLabel = "Opened",
@@ -526,16 +515,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isRenderingPhoto = true
                 )
             }
-            viewModelScope.launch {
+            photoLoadJob = viewModelScope.launch {
                 val bmp = withContext(Dispatchers.IO) {
                     MediaExportManager.loadWorkingBitmap(app, project.sourceUri, project.sampleDrawableName, 1080)
                 }
+                if (_uiState.value.activeProject?.id != project.id) { bmp?.recycle(); return@launch }
                 if (bmp == null) {
                     _uiState.update { it.copy(isRenderingPhoto = false, statusMessage = "Could not load photo source.") }
                     return@launch
                 }
                 _uiState.update { it.copy(photoOriginalBitmap = bmp) }
-                triggerPhotoRender(bmp, state)
+                triggerPhotoRender(bmp, _uiState.value.photoState)
             }
         } else {
             val vState = repository.decodeVideoState(project.stateJson) ?: VideoProjectState()
@@ -547,13 +537,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     videoState = vState,
                     selectedClipId = vState.clips.firstOrNull()?.id,
                     playheadMs = 0L,
+                    videoSeekRevision = it.videoSeekRevision + 1L,
                     isPlaying = false,
                     videoCanUndo = false,
                     videoCanRedo = false
                 )
             }
-            refreshVideoPreviewFrame(vState, 0L)
-        }
+            }
     }
 
     fun renameProject(project: StudioProject, newTitle: String) {
@@ -613,9 +603,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Photo Editing Operations ---
 
     fun updatePhotoState(transform: (PhotoEditState) -> PhotoEditState, label: String = "Adjust", commitHistory: Boolean = true) {
-        val newState = transform(_uiState.value.photoState)
+        val before = _uiState.value.photoState
+        val newState = transform(before)
+        if (newState == before && (!commitHistory || photoHistory.current == newState)) return
         if (commitHistory) {
-            photoHistory.push(newState, label)
+            val continuous = label in continuousPhotoLabels || label.startsWith("HSL ") || label.startsWith("Grade ") || label.endsWith(" Curve")
+            photoHistory.push(newState, label, if (continuous) label else null)
         }
         _uiState.update {
             it.copy(
@@ -633,20 +626,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun triggerPhotoRender(original: Bitmap, state: PhotoEditState) {
         photoRenderJob?.cancel()
+        val projectId = _uiState.value.activeProject?.id
         photoRenderJob = viewModelScope.launch {
             _uiState.update { it.copy(isRenderingPhoto = true) }
-            delay(18) // micro debounce for smooth slider dragging
-            val result = withContext(Dispatchers.Default) {
-                val bmp = PhotoRenderEngine.render(original, state, applyOverlays = true, isExport = false)
-                val hist = PhotoRenderEngine.computeHistogram(bmp)
-                bmp to hist
-            }
-            _uiState.update {
-                it.copy(
-                    photoRenderedBitmap = result.first,
-                    photoHistogram = result.second,
-                    isRenderingPhoto = false
-                )
+            var unclaimed: Bitmap? = null
+            try {
+                delay(18)
+                val result = withContext(Dispatchers.Default) {
+                    photoRenderMutex.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val bmp = PhotoRenderEngine.render(original, state, applyOverlays = true, isExport = false)
+                        unclaimed = bmp
+                        currentCoroutineContext().ensureActive()
+                        bmp to PhotoRenderEngine.computeHistogram(bmp)
+                    }
+                }
+                val current = _uiState.value
+                if (current.activeProject?.id == projectId && current.photoOriginalBitmap === original && current.photoState == state) {
+                    _uiState.update { it.copy(photoRenderedBitmap = result.first, photoHistogram = result.second, isRenderingPhoto = false) }
+                    unclaimed = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_uiState.value.activeProject?.id == projectId) {
+                    _uiState.update { it.copy(isRenderingPhoto = false, statusMessage = "Photo preview could not be rendered.") }
+                }
+                com.example.engine.DiagnosticLogger.warn("Photo", "preview", "Preview failed: " + e.javaClass.simpleName)
+            } finally {
+                unclaimed?.takeIf { it !== original }?.recycle()
             }
         }
     }
@@ -793,7 +801,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleSplitCompare() {
-        _uiState.update { it.copy(photoSplitCompare = !it.photoSplitCompare) }
+        _uiState.update { it.copy(photoSplitCompare = !it.photoSplitCompare, photoCompareActive = false) }
     }
 
     fun setSplitPosition(pos: Float) {
@@ -802,32 +810,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Video Editing Operations ---
 
-    fun commitVideoState(newState: VideoProjectState, label: String = "Edit") {
-        videoHistory.push(newState, label)
+    fun commitVideoState(newState: VideoProjectState, label: String = "Edit", continuousKey: String? = null) {
+        if (newState == _uiState.value.videoState) return
+        videoHistory.push(newState, label, continuousKey)
         _uiState.update {
             it.copy(
                 videoState = newState,
+                playheadMs = it.playheadMs.coerceIn(0L, newState.totalDurationMs),
+                isPlaying = false,
+                videoSeekRevision = it.videoSeekRevision + 1L,
                 videoCanUndo = videoHistory.canUndo,
                 videoCanRedo = videoHistory.canRedo
             )
         }
-        refreshVideoPreviewFrame(newState, _uiState.value.playheadMs)
         scheduleAutosave()
     }
 
     fun selectClip(id: String) {
+        val clips = _uiState.value.videoState.clips
+        val index = clips.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val start = clips.take(index).sumOf { it.effectiveDurationMs }
         _uiState.update { it.copy(selectedClipId = id) }
+        if (_uiState.value.playheadMs !in (start until (start + clips[index].effectiveDurationMs))) seekPlayhead(start)
+    }
+
+    fun moveSelectedClip(delta: Int) {
+        val state = _uiState.value.videoState
+        val index = state.clips.indexOfFirst { it.id == _uiState.value.selectedClipId }
+        if (index < 0) return
+        val destination = (index + delta).coerceIn(0, state.clips.lastIndex)
+        if (destination == index) return
+        val clips = state.clips.toMutableList()
+        val moved = clips.removeAt(index)
+        clips.add(destination, moved)
+        commitVideoState(state.copy(clips = clips), "Reorder Clip")
+        selectClip(moved.id)
     }
 
     fun seekPlayhead(ms: Long) {
         val total = _uiState.value.videoState.totalDurationMs
         val clamped = ms.coerceIn(0L, total)
-        _uiState.update { it.copy(playheadMs = clamped) }
-        refreshVideoPreviewFrame(_uiState.value.videoState, clamped)
+        _uiState.update { it.copy(playheadMs = clamped, videoSeekRevision = it.videoSeekRevision + 1L) }
+    }
+
+    fun updateVideoPreviewPosition(ms: Long) {
+        _uiState.update { it.copy(playheadMs = ms.coerceIn(0L, it.videoState.totalDurationMs)) }
     }
 
     fun togglePlayPause() {
+        if (_uiState.value.exportState.isExporting || _uiState.value.isRecordingVoiceover) return
+        if (!_uiState.value.isPlaying && playbackControllerInitialized) playbackController.pause()
         _uiState.update { it.copy(isPlaying = !it.isPlaying) }
+    }
+
+    fun finishEditorBackground() {
+        if (_uiState.value.isRecordingVoiceover) stopVoiceoverRecording()
+        if (_uiState.value.isPlaying) setPlaying(false)
     }
 
     fun setPlaying(playing: Boolean) {
@@ -842,7 +881,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         var splitDone = false
         for (clip in cur.clips) {
             val dur = clip.effectiveDurationMs
-            if (!splitDone && playhead > acc + 250L && playhead < acc + dur - 250L) {
+            if (!splitDone && !clip.isFreezeFrame && !clip.isReversed && clip.trimEndMs - clip.trimStartMs > 200L && playhead > acc + 250L && playhead < acc + dur - 250L) {
                 val offsetEffective = playhead - acc
                 val offsetSource = (offsetEffective * clip.speed).toLong()
                 val splitPoint = (clip.trimStartMs + offsetSource).coerceIn(clip.trimStartMs + 100L, clip.trimEndMs - 100L)
@@ -872,18 +911,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun insertFreezeFrameAtPlayhead() {
         val cur = _uiState.value.videoState
-        val selected = cur.clips.firstOrNull { it.id == _uiState.value.selectedClipId } ?: cur.clips.firstOrNull() ?: return
+        val position = com.example.engine.VideoTimelinePolicy.position(cur.clips, _uiState.value.playheadMs) ?: return
+        val selected = position.clip
         val freeze = selected.copy(
-            id = "freeze_${UUID.randomUUID().toString().take(6)}",
-            name = "Freeze Frame",
+            id = "freeze_${UUID.randomUUID().toString().take(8)}",
+            name = "Freeze frame",
             isFreezeFrame = true,
-            freezeAtMs = _uiState.value.playheadMs,
-            transitionIn = TransitionType.NONE
+            freezeAtMs = position.sourceMs,
+            isReversed = false,
+            isMuted = true,
+            speed = 1f,
+            speedRamp = SpeedRampPreset.NORMAL,
+            transitionIn = TransitionType.NONE,
+            keyframes = emptyList()
         )
-        val idx = cur.clips.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+        val idx = cur.clips.indexOfFirst { it.id == selected.id }
         val list = cur.clips.toMutableList().apply { add(idx + 1, freeze) }
         commitVideoState(cur.copy(clips = list), "Freeze Frame")
-        postMessage("Inserted 2.0s freeze frame.")
+        _uiState.update { it.copy(selectedClipId = freeze.id) }
+        postMessage("Inserted 2s freeze frame.")
     }
 
     fun deleteSelectedClip() {
@@ -911,7 +957,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val cur = _uiState.value.videoState
         val id = _uiState.value.selectedClipId ?: cur.clips.firstOrNull()?.id ?: return
         val updated = cur.clips.map { if (it.id == id) block(it) else it }
-        commitVideoState(cur.copy(clips = updated), label)
+        commitVideoState(cur.copy(clips = updated), label,
+            if (label in setOf("Trim In", "Trim Out", "Clip volume", "Speed", "Dip duration")) id + ":" + label else null)
     }
 
     fun addPipOverlayFromSelected() {
@@ -947,12 +994,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateVideoColorGrade(block: (VideoColorGrade) -> VideoColorGrade) {
         val cur = _uiState.value.videoState
-        commitVideoState(cur.copy(colorGrade = block(cur.colorGrade)), "Color Grade")
+        val old = cur.colorGrade
+        val next = block(old)
+        val field = when {
+            old.exposure != next.exposure -> "exposure"
+            old.contrast != next.contrast -> "contrast"
+            old.saturation != next.saturation -> "saturation"
+            old.temperature != next.temperature -> "temperature"
+            old.tint != next.tint -> "tint"
+            old.highlights != next.highlights -> "highlights"
+            old.shadows != next.shadows -> "shadows"
+            old.vignette != next.vignette -> "vignette"
+            else -> null
+        }
+        commitVideoState(cur.copy(colorGrade = next), "Color Grade", field?.let { "grade:" + it })
     }
 
     fun updateEqualizer(block: (EqualizerState) -> EqualizerState) {
         val cur = _uiState.value.videoState
-        commitVideoState(cur.copy(equalizer = block(cur.equalizer)), "Audio EQ")
+        val old = cur.equalizer
+        val next = block(old)
+        val band = when {
+            old.band60Hz != next.band60Hz -> "60"
+            old.band230Hz != next.band230Hz -> "230"
+            old.band910Hz != next.band910Hz -> "910"
+            old.band3_6kHz != next.band3_6kHz -> "3600"
+            old.band14kHz != next.band14kHz -> "14000"
+            else -> null
+        }
+        commitVideoState(cur.copy(equalizer = next), "Audio EQ", band?.let { "eq:" + it })
+    }
+
+    fun updateVideoProject(block: (VideoProjectState) -> VideoProjectState, label: String) =
+        commitVideoState(block(_uiState.value.videoState), label, if (label == "Master volume") label else null)
+
+    fun appendAudioTrackUri(uri: Uri) {
+        val projectId = _uiState.value.activeProject?.id ?: return
+        val startMs = _uiState.value.playheadMs
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val info = try { withContext(Dispatchers.IO) {
+                try { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+                com.example.engine.VideoTimelineEngine.probe(app, uri)
+            } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            if (info == null || !info.hasAudio || info.durationMs <= 0L) { postMessage("Cannot decode this audio file."); return@launch }
+            if (_uiState.value.activeProject?.id != projectId) return@launch
+            val current = _uiState.value.videoState
+            val start = startMs.coerceIn(0L, (current.totalDurationMs - 1L).coerceAtLeast(0L))
+            val duration = minOf(info.durationMs, current.totalDurationMs - start)
+            val track = AudioTrackItem(
+                id = "audio_${UUID.randomUUID().toString().take(8)}",
+                name = "Audio ${current.audioTracks.size + 1}",
+                sourceUri = uri.toString(), startMs = start, durationMs = duration, sourceDurationMs = info.durationMs,
+                volume = .85f, fadeInMs = 0L, fadeOutMs = 0L
+            )
+            commitVideoState(current.copy(audioTracks = current.audioTracks + track), "Add Audio")
+        }
+    }
+
+    fun updateAudioTrack(id: String, change: (AudioTrackItem) -> AudioTrackItem) {
+        val current = _uiState.value.videoState
+        val old = current.audioTracks.firstOrNull { it.id == id } ?: return
+        val updated = change(old)
+        val field = when {
+            old.startMs != updated.startMs -> "timeline-start"
+            old.sourceStartMs != updated.sourceStartMs -> "source-start"
+            old.durationMs != updated.durationMs -> "duration"
+            old.volume != updated.volume -> "volume"
+            old.fadeInMs != updated.fadeInMs -> "fade-in"
+            old.fadeOutMs != updated.fadeOutMs -> "fade-out"
+            else -> null
+        }
+        val next = current.audioTracks.map { if (it.id == id) updated else it }
+        commitVideoState(current.copy(audioTracks = next), "Audio Track", field?.let { id + ":" + it })
+    }
+
+    fun removeAudioTrack(id: String) {
+        val current = _uiState.value.videoState
+        commitVideoState(current.copy(audioTracks = current.audioTracks.filterNot { it.id == id }), "Remove Audio")
     }
 
     fun addSubtitleCue(text: String, durationMs: Long = 2800L, style: String = "Clean") {
@@ -1006,16 +1125,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startVoiceoverRecording() {
+        val snapshot = _uiState.value
+        if (snapshot.activeProject?.kind != ProjectKind.VIDEO || snapshot.videoState.clips.isEmpty() || snapshot.exportState.isExporting) {
+            postMessage("Open a video timeline before recording voiceover.")
+            return
+        }
+        if (snapshot.playheadMs >= snapshot.videoState.totalDurationMs - 100L) {
+            postMessage("Move the playhead earlier in the timeline to record voiceover.")
+            return
+        }
+        setPlaying(false)
+        if (playbackControllerInitialized) playbackController.pause()
         val app = getApplication<Application>()
+        var pendingRecorder: MediaRecorder? = null
+        var pendingFile: File? = null
         try {
             val dir = File(app.filesDir, "voiceovers").apply { mkdirs() }
-            val out = File(dir, "vo_${System.currentTimeMillis()}.m4a")
+            val out = File(dir, "vo_${UUID.randomUUID()}.m4a")
+            pendingFile = out
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(app)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
+            pendingRecorder = recorder
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -1026,124 +1160,113 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             recorder.start()
             voiceRecorder = recorder
             voiceFile = out
+            pendingRecorder = null
+            pendingFile = null
+            voiceStartMs = _uiState.value.playheadMs
+            voiceProjectId = _uiState.value.activeProject?.id
             _uiState.update { it.copy(isRecordingVoiceover = true, statusMessage = "Recording voiceover…") }
         } catch (t: Throwable) {
-            _uiState.update { it.copy(isRecordingVoiceover = false, statusMessage = "Mic unavailable: ${t.localizedMessage}") }
+            try { pendingRecorder?.release() } catch (_: Exception) {}
+            pendingFile?.delete()
+            com.example.engine.DiagnosticLogger.warn("Editor", "recordVoiceover", "Recorder unavailable: " + t.javaClass.simpleName)
+            _uiState.update { it.copy(isRecordingVoiceover = false, statusMessage = "Mic unavailable: " + (t.localizedMessage ?: "Recording failed")) }
         }
     }
 
     private fun stopVoiceoverRecording() {
+        var stopped = false
         try {
             voiceRecorder?.stop()
-        } catch (_: Throwable) {
+            stopped = true
+        } catch (_: Exception) {
         } finally {
-            try { voiceRecorder?.release() } catch (_: Throwable) {}
+            try { voiceRecorder?.release() } catch (_: Exception) {}
             voiceRecorder = null
         }
         val file = voiceFile
+        val start = voiceStartMs
+        val projectId = voiceProjectId
         voiceFile = null
+        voiceProjectId = null
         _uiState.update { it.copy(isRecordingVoiceover = false) }
-        if (file != null && file.exists() && file.length() > 100) {
+        if (!stopped || file == null || !file.isFile || file.length() <= 100) {
+            file?.delete()
+            postMessage("Voiceover was too short or could not be recorded.")
+            return
+        }
+        viewModelScope.launch {
+            val duration = withContext(Dispatchers.IO) {
+                try { com.example.engine.VideoTimelineEngine.probe(getApplication<Application>(), Uri.fromFile(file)).durationMs }
+                catch (_: Exception) { 0L }
+            }
+            if (duration <= 0L) { file.delete(); postMessage("Voiceover could not be decoded."); return@launch }
+            if (_uiState.value.activeProject?.id != projectId) { postMessage("Voiceover saved, but the project changed."); return@launch }
             val cur = _uiState.value.videoState
+            val length = minOf(duration, (cur.totalDurationMs - start).coerceAtLeast(0L))
+            if (length <= 0L) { postMessage("Voiceover saved, but it no longer fits the timeline."); return@launch }
             val track = AudioTrackItem(
-                id = "vo_${UUID.randomUUID().toString().take(6)}",
+                id = "vo_${UUID.randomUUID().toString().take(8)}",
                 name = "Voiceover ${cur.audioTracks.count { it.isVoiceover } + 1}",
                 sourceUri = Uri.fromFile(file).toString(),
                 isVoiceover = true,
-                startMs = _uiState.value.playheadMs,
-                durationMs = 4000L,
+                startMs = start,
+                durationMs = length,
+                sourceDurationMs = duration,
                 volume = 1f,
-                autoDucking = true
+                autoDucking = false
             )
             commitVideoState(cur.copy(audioTracks = cur.audioTracks + track), "Voiceover")
-            postMessage("Voiceover recorded to audio track.")
+            postMessage("Voiceover added to timeline.")
         }
     }
 
     fun undoVideo() {
         val prev = videoHistory.undo() ?: return
         _uiState.update {
-            it.copy(videoState = prev, videoCanUndo = videoHistory.canUndo, videoCanRedo = videoHistory.canRedo)
+            it.copy(videoState = prev, isPlaying = false, playheadMs = it.playheadMs.coerceIn(0L, prev.totalDurationMs), videoSeekRevision = it.videoSeekRevision + 1L, videoCanUndo = videoHistory.canUndo, videoCanRedo = videoHistory.canRedo)
         }
-        refreshVideoPreviewFrame(prev, _uiState.value.playheadMs)
         scheduleAutosave()
     }
 
     fun redoVideo() {
         val next = videoHistory.redo() ?: return
         _uiState.update {
-            it.copy(videoState = next, videoCanUndo = videoHistory.canUndo, videoCanRedo = videoHistory.canRedo)
+            it.copy(videoState = next, isPlaying = false, playheadMs = it.playheadMs.coerceIn(0L, next.totalDurationMs), videoSeekRevision = it.videoSeekRevision + 1L, videoCanUndo = videoHistory.canUndo, videoCanRedo = videoHistory.canRedo)
         }
-        refreshVideoPreviewFrame(next, _uiState.value.playheadMs)
         scheduleAutosave()
     }
 
     fun extractCurrentFrame() {
         val app = getApplication<Application>()
         val proj = _uiState.value.activeProject ?: return
-        val clip = _uiState.value.videoState.clips.firstOrNull() ?: return
+        val position = com.example.engine.VideoTimelinePolicy.position(_uiState.value.videoState.clips, _uiState.value.playheadMs) ?: return
+        val clip = position.clip
         viewModelScope.launch {
             val out = withContext(Dispatchers.IO) {
-                MediaExportManager.exportFrameSnapshot(app, proj.title, clip.sourceUri, clip.sampleDrawableName, _uiState.value.playheadMs)
+                MediaExportManager.exportFrameSnapshot(app, proj.title, clip.sourceUri, clip.sampleDrawableName, position.sourceMs)
             }
             postMessage(out.message)
-        }
-    }
-
-    private fun refreshVideoPreviewFrame(vState: VideoProjectState, playheadMs: Long) {
-        val app = getApplication<Application>()
-        var acc = 0L
-        val activeClip = vState.clips.firstOrNull { clip ->
-            val end = acc + clip.effectiveDurationMs
-            val hit = playheadMs in acc..end
-            acc = end
-            hit
-        } ?: vState.clips.firstOrNull() ?: return
-
-        viewModelScope.launch(Dispatchers.IO) {
-            val base = if (activeClip.sampleDrawableName == null && activeClip.sourceUri.startsWith("content://")) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(app, Uri.parse(activeClip.sourceUri))
-                    r.getFrameAtTime((playheadMs.coerceAtLeast(0L)) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } catch (_: Throwable) {
-                    null
-                } finally {
-                    try { r.release() } catch (_: Throwable) {}
-                }
-            } else {
-                MediaExportManager.loadWorkingBitmap(app, activeClip.sourceUri, activeClip.sampleDrawableName, 640)
-            } ?: return@launch
-
-            val graded = PhotoRenderEngine.render(
-                base,
-                PhotoEditState(
-                    exposure = vState.colorGrade.exposure,
-                    contrast = vState.colorGrade.contrast,
-                    saturation = vState.colorGrade.saturation,
-                    temperature = vState.colorGrade.temperature,
-                    tint = vState.colorGrade.tint,
-                    highlights = vState.colorGrade.highlights,
-                    shadows = vState.colorGrade.shadows,
-                    vignette = vState.colorGrade.vignette
-                ),
-                applyOverlays = false
-            )
-            val hist = PhotoRenderEngine.computeHistogram(graded)
-            if (graded !== base) base.recycle()
-            _uiState.update { it.copy(videoPreviewFrame = graded, videoHistogram = hist) }
         }
     }
 
     // --- Export Sheet ---
 
     fun openExportSheet(isVideo: Boolean) {
+        if (isVideo && _uiState.value.isRecordingVoiceover) {
+            postMessage("Stop the voiceover recording before exporting.")
+            return
+        }
+        if (_uiState.value.exportState.isExporting) {
+            _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = true)) }
+            return
+        }
         _uiState.update {
             it.copy(
                 exportState = ExportUiState(
                     isVisible = true,
                     config = it.exportState.config.copy(
                         isVideo = isVideo,
+                        colorSpace = if (!isVideo) com.example.model.ColorSpaceOption.SRGB else if (it.exportState.config.hdrEnabled) com.example.model.ColorSpaceOption.BT2020_HDR else com.example.model.ColorSpaceOption.BT709,
                         preserveTransparency = it.photoState.removeBackground && it.photoState.bgReplacementColorArgb == 0L
                     ),
                     outcome = null
@@ -1153,10 +1276,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeExportSheet() {
-        _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = false, isExporting = false)) }
+        _uiState.update { it.copy(exportState = it.exportState.copy(isVisible = false)) }
     }
 
     fun updateExportConfig(block: (ExportConfig) -> ExportConfig) {
+        if (_uiState.value.exportState.isExporting) return
         _uiState.update {
             it.copy(exportState = it.exportState.copy(config = block(it.exportState.config), outcome = null))
         }
@@ -1164,39 +1288,52 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runExport() {
         val app = getApplication<Application>()
-        val proj = _uiState.value.activeProject ?: return
-        val cfg = _uiState.value.exportState.config
-        if (_uiState.value.exportState.isExporting) return
+        val snapshot = _uiState.value
+        val proj = snapshot.activeProject ?: return
+        val cfg = snapshot.exportState.config
+        if (snapshot.exportState.isExporting || snapshot.isRecordingVoiceover) return
+        _uiState.update { it.copy(isPlaying = false, exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(exportState = it.exportState.copy(isExporting = true, progress = 0.05f, outcome = null)) }
-            val outcome = if (cfg.isVideo) {
-                MediaExportManager.exportVideo(app, proj.title, _uiState.value.videoState, cfg) { p ->
-                    _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+            var outcome: ExportOutcome? = null
+            try {
+                val completed = if (cfg.isVideo) {
+                    MediaExportManager.exportVideo(app, proj.title, snapshot.videoState, cfg) { p ->
+                        _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                    }
+                } else {
+                    MediaExportManager.exportPhoto(app, proj.title, proj.sourceUri, proj.sampleDrawableName, snapshot.photoState, cfg) { p ->
+                        _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                    }
                 }
-            } else {
-                MediaExportManager.exportPhoto(app, proj.title, proj.sourceUri, proj.sampleDrawableName, _uiState.value.photoState, cfg) { p ->
-                    _uiState.update { st -> st.copy(exportState = st.exportState.copy(progress = p)) }
+                outcome = completed
+                if (completed.success) {
+                    try {
+                        repository.recordExport(
+                            projectId = proj.id,
+                            projectTitle = proj.title,
+                            formatLabel = completed.mimeType.ifBlank { completed.outputFile?.extension?.uppercase() ?: "Export" },
+                            sizeBytes = completed.sizeBytes,
+                            outputPath = completed.outputFile?.absolutePath ?: ""
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.example.engine.DiagnosticLogger.warn("Export", "record", "Export history update failed: " + e.javaClass.simpleName)
+                    }
+                } else {
+                    com.example.engine.DiagnosticLogger.warn("Export", "render", "Export did not complete")
                 }
-            }
-            if (outcome.success) {
-                repository.clearRecoveryFlag(proj.id)
-                repository.recordExport(
-                    projectId = proj.id,
-                    projectTitle = proj.title,
-                    formatLabel = if (cfg.isVideo) {
-                        when {
-                            cfg.exportGif -> "GIF"
-                            cfg.exportAudioOnly -> "M4A Audio"
-                            else -> "${cfg.resolution.badge} ${cfg.codec.label}"
-                        }
-                    } else cfg.photoFormat.label,
-                    sizeBytes = outcome.sizeBytes,
-                    outputPath = outcome.outputFile?.absolutePath ?: ""
-                )
-            }
-            _uiState.update {
-                it.copy(exportState = it.exportState.copy(isExporting = false, progress = if (outcome.success) 1f else 0f, outcome = outcome))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                outcome = ExportOutcome(false, message = "Export failed: ${e.localizedMessage ?: "Unknown error"}")
+                com.example.engine.DiagnosticLogger.warn("Export", "render", "Export failed: " + e.javaClass.simpleName)
+            } finally {
+                val result = outcome
+                _uiState.update {
+                    it.copy(exportState = it.exportState.copy(isExporting = false, progress = if (result?.success == true) 1f else 0f, outcome = result))
+                }
             }
         }
     }
@@ -1250,7 +1387,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         if (playbackControllerInitialized) {
-            try { playbackController.release() } catch (_: Throwable) {}
+            com.example.engine.PlaybackRuntime.releaseUi()
         }
         try { tts?.shutdown() } catch (_: Throwable) {}
         try { voiceRecorder?.release() } catch (_: Throwable) {}

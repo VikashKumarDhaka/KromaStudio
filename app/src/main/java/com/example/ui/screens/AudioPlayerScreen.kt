@@ -9,6 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -50,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,8 +64,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.LrcCodec
 import com.example.engine.UnifiedPlaybackController
@@ -72,19 +79,21 @@ import com.example.model.formatDurationShort
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.StudioSlider
 import com.example.ui.theme.TrackAudioEmerald
-import kotlinx.coroutines.delay
 import java.util.UUID
 
 @Composable
 fun AudioPlayerScreen(
     controller: UnifiedPlaybackController,
     onBack: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onSwitchToVideoPlayer: () -> Unit,
     onMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
     val state by controller.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(controller) { if (state.currentTrack?.isVideo == true) controller.switchMode(PlaybackMode.AUDIO_ONLY) }
     var activeTab by remember { mutableStateOf("QUEUE") } // QUEUE, EQ, LYRICS, TIMER
     var showLrcDialog by remember { mutableStateOf(false) }
     var lrcDraft by remember { mutableStateOf("") }
@@ -92,13 +101,17 @@ fun AudioPlayerScreen(
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEachIndexed { idx, uri ->
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 val track = MediaTrackItem(
                     id = "aud_${UUID.randomUUID().toString().take(6)}",
                     title = uri.lastPathSegment?.substringAfterLast("/") ?: "Track ${idx + 1}",
                     artist = "Local Audio",
                     uri = uri.toString(),
-                    isVideo = false
+                    isVideo = false,
+                    mimeType = "audio/*",
+                    folderLabel = "External"
                 )
+                com.example.engine.MediaLibraryEngine.registerExternalItem(context, track)
                 if (idx == 0 && !state.hasActiveMedia) {
                     controller.playTrack(track, PlaybackMode.AUDIO_ONLY)
                 } else {
@@ -109,11 +122,8 @@ fun AudioPlayerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            controller.pollPositionAndAbLoop()
-            delay(300)
-        }
+    DisposableEffect(controller) {
+        onDispose { controller.cancelScrub() }
     }
 
     val track = state.currentTrack
@@ -121,52 +131,11 @@ fun AudioPlayerScreen(
         LrcCodec.activeLineIndex(state.lyrics, state.positionMs)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("audio_player_back_button")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Text("Audio Player", style = MaterialTheme.typography.titleMedium)
-            }
-            Row {
-                if (track?.isVideo == true) {
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            controller.switchMode(PlaybackMode.VIDEO)
-                            onSwitchToVideoPlayer()
-                        },
-                        leadingIcon = { Icon(Icons.Default.MovieCreation, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Watch Video") }
-                    )
-                }
-                IconButton(
-                    onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                    modifier = Modifier.testTag("audio_pick_files_button")
-                ) {
-                    Icon(Icons.Default.LibraryMusic, contentDescription = "Add audio files")
-                }
-            }
-        }
-
+    val deckContent: @Composable (Modifier, Dp) -> Unit = { deckModifier, artSize ->
         // Core Player Deck
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 14.dp),
+            modifier = deckModifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -174,7 +143,7 @@ fun AudioPlayerScreen(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.size(156.dp)
+                modifier = Modifier.size(artSize)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -196,13 +165,13 @@ fun AudioPlayerScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        track?.title ?: "No Track Loaded",
+                        track?.title ?: "Choose audio",
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        track?.artist ?: "Tap the music library icon to add MP3, FLAC, WAV, AAC, OGG, Opus",
+                        track?.artist ?: "Open files or browse your media library",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -213,7 +182,7 @@ fun AudioPlayerScreen(
                     IconButton(onClick = { controller.toggleFavorite(track.id) }) {
                         Icon(
                             if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favorite",
+                            contentDescription = if (track.isFavorite) "Remove from favorites" else "Add to favorites",
                             tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -221,13 +190,15 @@ fun AudioPlayerScreen(
             }
 
             Slider(
-                value = state.positionMs.toFloat().coerceIn(0f, state.durationMs.coerceAtLeast(1L).toFloat()),
+                value = state.displayedPositionMs.toFloat().coerceIn(0f, state.durationMs.coerceAtLeast(1L).toFloat()),
                 valueRange = 0f..state.durationMs.coerceAtLeast(1L).toFloat(),
-                onValueChange = { controller.seekTo(it.toLong()) },
+                enabled = state.durationMs > 0L && state.techInfo.isSeekable,
+                onValueChange = { controller.updateScrubPreview(it.toLong()) },
+                onValueChangeFinished = { controller.commitScrubSeek() },
                 colors = SliderDefaults.colors(thumbColor = TrackAudioEmerald, activeTrackColor = TrackAudioEmerald)
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDurationShort(state.positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(formatDurationShort(state.displayedPositionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     if (state.sleepTimerRemainingSec > 0) "Sleep ${state.sleepTimerRemainingSec / 60}:${"%02d".format(state.sleepTimerRemainingSec % 60)}"
                     else formatDurationShort(state.durationMs),
@@ -242,27 +213,27 @@ fun AudioPlayerScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { controller.toggleShuffle() }) {
+                IconButton(enabled = state.queue.size > 1, onClick = { controller.toggleShuffle() }) {
                     Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffleEnabled) TrackAudioEmerald else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { controller.previousTrack() }) {
+                IconButton(enabled = state.hasActiveMedia, onClick = { controller.previousTrack() }) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(30.dp))
                 }
                 Surface(
                     shape = CircleShape,
                     color = TrackAudioEmerald,
-                    modifier = Modifier.size(62.dp).clickable { controller.togglePlayPause() }.testTag("audio_play_pause_button")
+                    modifier = Modifier.size(62.dp).clickable(enabled = state.hasActiveMedia) { controller.togglePlayPause() }.testTag("audio_play_pause_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
                             modifier = Modifier.size(32.dp),
                             tint = MaterialTheme.colorScheme.onTertiary
                         )
                     }
                 }
-                IconButton(onClick = { controller.nextTrack() }) {
+                IconButton(enabled = state.queue.size > 1, onClick = { controller.nextTrack() }) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(30.dp))
                 }
                 IconButton(onClick = { controller.cycleRepeatMode() }) {
@@ -275,8 +246,11 @@ fun AudioPlayerScreen(
             }
         }
 
+
+    }
+    val panelContent: @Composable (Modifier) -> Unit = { panelModifier ->
         // Secondary Panel (Queue / 5-Band EQ / Synced Lyrics / Speed & Timer)
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().weight(1f)) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = panelModifier) {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -309,7 +283,7 @@ fun AudioPlayerScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (idx == state.currentIndex) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant)
-                                            .clickable { controller.playTrack(item, if (item.isVideo) state.mode else PlaybackMode.AUDIO_ONLY) }
+                                            .clickable { controller.playTrack(item, PlaybackMode.AUDIO_ONLY) }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -372,7 +346,7 @@ fun AudioPlayerScreen(
                                 controller.setSpeedAndPitch(state.speed, it)
                             }
                             Text("Sleep Timer", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, lbl) ->
                                     FilterChip(selected = state.sleepTimerRemainingSec / 60 == m && (m > 0 || state.sleepTimerRemainingSec == 0), onClick = { controller.setSleepTimerMinutes(m) }, label = { Text(lbl) })
                                 }
@@ -382,6 +356,65 @@ fun AudioPlayerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("audio_player_back_button")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Text("Audio player", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row {
+                if (track?.isVideo == true) {
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            controller.switchMode(PlaybackMode.VIDEO)
+                            onSwitchToVideoPlayer()
+                        },
+                        leadingIcon = { Icon(Icons.Default.MovieCreation, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Video") }
+                    )
+                }
+                IconButton(onClick = onOpenLibrary) { Icon(Icons.Default.FolderOpen, contentDescription = "Media library") }
+                IconButton(
+                    onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                    modifier = Modifier.testTag("audio_pick_files_button")
+                ) {
+                    Icon(Icons.Default.LibraryMusic, contentDescription = "Add audio files")
+                }
+            }
+        }
+
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val art = if (maxHeight < 420.dp) 84.dp else 144.dp
+            val deckMaxHeight = maxHeight * 0.65f
+            if (maxWidth >= 560.dp && maxWidth > maxHeight) {
+                Row(Modifier.fillMaxSize()) {
+                    deckContent(Modifier.weight(0.9f).fillMaxHeight(), art)
+                    panelContent(Modifier.weight(1.1f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    deckContent(Modifier.fillMaxWidth().heightIn(max = deckMaxHeight), art)
+                    panelContent(Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }

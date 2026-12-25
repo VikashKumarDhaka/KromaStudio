@@ -5,11 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,10 +54,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.engine.CollageEngine
 import com.example.engine.MediaExportManager
@@ -90,34 +96,50 @@ fun CollageStudioScreen(
             )
         )
     }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewSources by remember { mutableStateOf<Map<Pair<String, String?>, Bitmap>>(emptyMap()) }
+    var isExporting by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf("LAYOUT") } // LAYOUT, CELL, STYLE
 
     val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
         if (uris.isNotEmpty()) {
-            val tmpl = CollageTemplates.find(state.templateId)
+            val current = CollageTemplates.find(state.templateId)
+            val tmpl = if (current.slots.size >= uris.size) current else CollageTemplates.all
+                .filter { it.slots.size >= uris.size }.minByOrNull { it.slots.size } ?: current
             val newCells = List(tmpl.slots.size) { idx ->
-                val uri = uris.getOrNull(idx % uris.size)?.toString() ?: ""
-                CollageCell("c_$idx", idx, sourceUri = uri, sampleDrawableName = null)
+                val uri = uris.getOrNull(idx)?.toString().orEmpty()
+                CollageCell("c_$idx", idx, sourceUri = uri)
             }
-            state = state.copy(cells = newCells, selectedCellIndex = 0)
+            state = state.copy(templateId = tmpl.id, cells = newCells, selectedCellIndex = 0)
         }
     }
 
-    LaunchedEffect(state) {
-        previewBitmap = withContext(Dispatchers.Default) {
-            CollageEngine.renderCollage(context, state, longEdgePx = 960)
+    val sourceKeys = state.cells.map(CollageEngine::sourceKey).distinct()
+    LaunchedEffect(sourceKeys) {
+        val cached = previewSources
+        previewSources = withContext(Dispatchers.IO) {
+            sourceKeys.mapNotNull { key ->
+                val bmp = cached[key] ?: MediaExportManager.loadWorkingBitmap(context, key.first, key.second, 1440)
+                bmp?.let { key to it }
+            }.toMap()
+        }
+    }
+
+    val cellPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val selected = state.selectedCellIndex
+            state = state.copy(cells = state.cells.map {
+                if (it.slotIndex == selected) it.copy(sourceUri = uri.toString(), sampleDrawableName = null, zoom = 1f,
+                    panX = 0f, panY = 0f, rotationDeg = 0f) else it
+            })
         }
     }
 
     val template = CollageTemplates.find(state.templateId)
     val activeCell = state.cells.firstOrNull { it.slotIndex == state.selectedCellIndex }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -142,11 +164,18 @@ fun CollageStudioScreen(
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Pick collage photos")
                 }
                 Button(
+                    enabled = !isExporting && state.cells.any { it.sourceUri.isNotBlank() || !it.sampleDrawableName.isNullOrBlank() },
                     onClick = {
+                        val current = state
+                        isExporting = true
                         scope.launch {
-                            val file = withContext(Dispatchers.IO) { CollageEngine.exportCollage(context, state, asPng = false) }
-                            onMessage("Exported high-res collage (${file.length() / 1024} KB)")
-                            try { MediaExportManager.shareFile(context, file, "image/jpeg") } catch (_: Throwable) {}
+                            try {
+                                val file = withContext(Dispatchers.IO) { CollageEngine.exportCollage(context, current, asPng = false) }
+                                onMessage("Exported collage (${file.length() / 1024} KB)")
+                                MediaExportManager.shareFile(context, file, "image/jpeg")
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { onMessage(e.message ?: "Collage export failed.") }
+                            finally { isExporting = false }
                         }
                     },
                     modifier = Modifier.padding(end = 6.dp).testTag("collage_export_button")
@@ -157,34 +186,71 @@ fun CollageStudioScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Large Unobstructed Interactive Collage Canvas
         com.example.ui.components.InteractiveCanvasViewport(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(12.dp),
+            enabled = activeTab != "CELL",
             maxScale = 6f,
-            resetKey = state.templateId
+            resetKey = "${state.templateId}_${state.aspectRatio}_${activeTab == "CELL"}"
         ) {
-            previewBitmap?.let { bmp ->
-                val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.45f, 2.2f)
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Collage live preview",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .aspectRatio(ratio)
-                        .clip(RoundedCornerShape(4.dp))
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
-                )
+            Canvas(
+                modifier = Modifier.aspectRatio(state.aspectRatio.ratio ?: 1f).semantics { contentDescription = "Collage preview" }
+                    .clip(RoundedCornerShape(4.dp))
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                    .pointerInput(activeTab) {
+                        if (activeTab == "CELL") detectTapGestures { point ->
+                            CollageEngine.slotRects(state, size.width.toFloat(), size.height.toFloat())
+                                .indexOfLast { it.contains(point.x, point.y) }.takeIf { it >= 0 }?.let {
+                                    state = state.copy(selectedCellIndex = it)
+                                }
+                        }
+                    }
+                    .pointerInput(activeTab) {
+                        if (activeTab == "CELL") detectTransformGestures { centroid, pan, zoom, rotation ->
+                            val selected = state.selectedCellIndex
+                            val rect = CollageEngine.slotRects(state, size.width.toFloat(), size.height.toFloat()).getOrNull(selected)
+                            if (rect != null) state = state.copy(cells = state.cells.map { cell ->
+                                if (cell.slotIndex != selected) cell else {
+                                    val nextZoom = (cell.zoom * zoom).coerceIn(0.7f, 3f)
+                                    val factor = nextZoom / cell.zoom.coerceAtLeast(0.7f)
+                                    val dx = (rect.centerX() + cell.panX * rect.width() - centroid.x) * factor
+                                    val dy = (rect.centerY() + cell.panY * rect.height() - centroid.y) * factor
+                                    val angle = Math.toRadians(rotation.toDouble())
+                                    val nx = centroid.x + dx * kotlin.math.cos(angle).toFloat() - dy * kotlin.math.sin(angle).toFloat() + pan.x
+                                    val ny = centroid.y + dx * kotlin.math.sin(angle).toFloat() + dy * kotlin.math.cos(angle).toFloat() + pan.y
+                                    cell.copy(zoom = nextZoom,
+                                        panX = ((nx - rect.centerX()) / rect.width()).coerceIn(-0.5f, 0.5f),
+                                        panY = ((ny - rect.centerY()) / rect.height()).coerceIn(-0.5f, 0.5f),
+                                        rotationDeg = ((cell.rotationDeg + rotation + 180f) % 360f + 360f) % 360f - 180f)
+                                }
+                            })
+                        }
+                    }
+            ) {
+                drawIntoCanvas { canvas ->
+                    CollageEngine.drawPreview(canvas.nativeCanvas, state, size.width, size.height, previewSources)
+                }
+                if (activeTab == "CELL") {
+                    CollageEngine.slotRects(state, size.width, size.height).getOrNull(state.selectedCellIndex)?.let { rect ->
+                        drawRect(androidx.compose.ui.graphics.Color(0xFFE8A838),
+                            topLeft = androidx.compose.ui.geometry.Offset(rect.left, rect.top),
+                            size = androidx.compose.ui.geometry.Size(rect.width(), rect.height()),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+                    }
+                }
             }
         }
-
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
+        },
+        controls = { panelHeight, wide ->
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf("LAYOUT" to "Templates", "CELL" to "Cell #${state.selectedCellIndex + 1}", "STYLE" to "Borders & Text").forEach { (id, lbl) ->
@@ -195,7 +261,7 @@ fun CollageStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -206,11 +272,12 @@ fun CollageStudioScreen(
                                     val selected = tmpl.id == state.templateId
                                     FilterChip(
                                         selected = selected,
+                                        enabled = tmpl.slots.size >= state.cells.count { it.sourceUri.isNotBlank() || !it.sampleDrawableName.isNullOrBlank() },
                                         onClick = {
-                                            val curCells = state.cells
+                                            val curCells = state.cells.sortedBy { it.slotIndex }.sortedBy { it.sourceUri.isBlank() && it.sampleDrawableName.isNullOrBlank() }
                                             val mapped = List(tmpl.slots.size) { idx ->
-                                                curCells.getOrNull(idx % curCells.size.coerceAtLeast(1))?.copy(id = "c_$idx", slotIndex = idx)
-                                                    ?: CollageCell("c_$idx", idx, sampleDrawableName = "img_sample_editorial")
+                                                curCells.getOrNull(idx)?.copy(id = "c_$idx", slotIndex = idx)
+                                                    ?: CollageCell("c_$idx", idx)
                                             }
                                             state = state.copy(templateId = tmpl.id, cells = mapped, selectedCellIndex = 0)
                                         },
@@ -240,12 +307,13 @@ fun CollageStudioScreen(
                         }
 
                         "CELL" -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 repeat(template.slots.size) { idx ->
                                     FilterChip(selected = state.selectedCellIndex == idx, onClick = { state = state.copy(selectedCellIndex = idx) }, label = { Text("Slot ${idx + 1}") })
                                 }
                             }
                             if (activeCell != null) {
+                                OutlinedButton(onClick = { cellPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Replace selected photo") }
                                 StudioSlider("Cell Zoom", activeCell.zoom, 0.7f..3f, defaultValue = 1f, formatValue = { "%.2f×".format(it) }) { z ->
                                     state = state.copy(cells = state.cells.map { if (it.slotIndex == activeCell.slotIndex) it.copy(zoom = z) else it })
                                 }
@@ -289,5 +357,6 @@ fun CollageStudioScreen(
                 }
             }
         }
-    }
+        }
+    )
 }

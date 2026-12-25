@@ -5,7 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.DiagnosticLogger
 import com.example.engine.MediaExportManager
 import com.example.engine.PrintEngine
+import com.example.engine.PrintGeometry
 import com.example.model.PrintCatalog
 import com.example.model.PrintFitMode
 import com.example.model.PrintLayoutMetrics
@@ -70,6 +74,7 @@ import com.example.ui.components.InteractiveCanvasViewport
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.StudioSlider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,13 +92,15 @@ fun PrintStudioScreen(
 
     var state by remember { mutableStateOf(PrintStudioState()) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var metrics by remember { mutableStateOf(PrintLayoutMetrics(300, "Excellent", 60, 1, 1)) }
     var activeTab by remember { mutableStateOf("PHOTO") } // PAPER, PHOTO, LAYOUT, TILE
+    var exporting by remember { mutableStateOf(false) }
+    var tileIndex by remember { mutableStateOf(0) }
     var gestureMode by remember { mutableStateOf("PHOTO") } // PHOTO (edit inside frame) vs SHEET (workspace zoom)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            tileIndex = 0
             state = state.copy(
                 sourceUri = uri.toString(),
                 sampleDrawableName = null,
@@ -103,32 +110,31 @@ fun PrintStudioScreen(
     }
 
     LaunchedEffect(state.sourceUri, state.sampleDrawableName) {
+        sourceBitmap = null
         sourceBitmap = withContext(Dispatchers.IO) {
             MediaExportManager.loadWorkingBitmap(context, state.sourceUri, state.sampleDrawableName, 2400)
         }
     }
 
-    // Light debounce keeps gesture framing snappy while maintaining crisp sheet previews
-    LaunchedEffect(sourceBitmap, state) {
-        val src = sourceBitmap ?: return@LaunchedEffect
-        delay(24)
-        val out = withContext(Dispatchers.Default) {
-            val m = PrintEngine.calculateMetrics(src.width, src.height, state)
-            val prev = PrintEngine.renderPreviewBitmap(src, state, longEdgePx = 1000)
-            prev to m
-        }
-        previewBitmap = out.first
-        metrics = out.second
-    }
-
     val paper = PrintCatalog.find(state.paperId)
     val frame = PrintCatalog.find(state.frameId)
+    val layout = remember(state) { PrintGeometry.layout(state) }
+    val tiled = PrintGeometry.tiled(state)
+    val valid = tiled || layout.fits
+    val metrics = remember(sourceBitmap, state) {
+        sourceBitmap?.let { PrintEngine.calculateMetrics(it.width, it.height, state) }
+            ?: PrintLayoutMetrics(0, "No photo", 0, 0, 1)
+    }
+    val paperRatio = layout.paper.width / layout.paper.height
+    val pageCount = PrintGeometry.pageCount(state)
+    LaunchedEffect(tiled, pageCount) {
+        tileIndex = tileIndex.coerceIn(0, pageCount - 1)
+        if (tiled) { gestureMode = "SHEET"; activeTab = "TILE" }
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
+    com.example.ui.components.AdaptiveStudioWorkspace(
+        modifier = modifier,
+        header = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -142,12 +148,12 @@ fun PrintStudioScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Column {
-                    Text("Print & Frame Studio", style = MaterialTheme.typography.titleMedium)
-                    Text("${paper.label} · ${frame.label} · ${metrics.effectivePpi} PPI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Print & frame", style = MaterialTheme.typography.titleMedium)
+                    Text(if (tiled) "${paper.label} · Poster" else "${paper.label} · ${frame.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Row {
-                IconButton(onClick = {
+                IconButton(enabled = !tiled, onClick = {
                     state = state.copy(photoZoom = 1f, photoPanX = 0f, photoPanY = 0f, photoRotationDeg = 0f, photoFlipX = false)
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Reset photo framing")
@@ -157,25 +163,28 @@ fun PrintStudioScreen(
                 }
             }
         }
-
+        },
+        preview = {
         // Interaction Mode Switcher: separates Sheet Workspace Zoom from Photo Frame Transform
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilterChip(
-                selected = gestureMode == "PHOTO",
+                selected = gestureMode == "PHOTO" && !tiled,
+                enabled = !tiled && valid,
                 onClick = { gestureMode = "PHOTO" },
                 leadingIcon = { Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text("Transform Photo") },
                 modifier = Modifier.testTag("print_mode_photo")
             )
             FilterChip(
-                selected = gestureMode == "SHEET",
+                selected = gestureMode == "SHEET" || tiled,
                 onClick = { gestureMode = "SHEET" },
                 leadingIcon = { Icon(Icons.Default.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text("Zoom Sheet") },
@@ -189,76 +198,66 @@ fun PrintStudioScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(14.dp),
-            enabled = gestureMode == "SHEET",
+            enabled = gestureMode == "SHEET" || tiled,
             maxScale = 6f,
-            resetKey = "${state.paperId}_${state.landscape}"
+            resetKey = "${state.paperId}_${state.landscape}_${state.sourceUri}_${gestureMode}"
         ) {
-            previewBitmap?.let { bmp ->
-                val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.45f, 2.0f)
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Print sheet preview",
-                    contentScale = ContentScale.Fit,
+            val source = sourceBitmap
+            if (!valid) {
+                Text("The selected frame is larger than the paper. Choose a larger paper or smaller frame.",
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp), color = MaterialTheme.colorScheme.error)
+            } else if (source != null) {
+                Canvas(
                     modifier = Modifier
-                        .aspectRatio(ratio)
+                        .aspectRatio(paperRatio)
                         .clip(RoundedCornerShape(3.dp))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(3.dp))
-                        .pointerInput(gestureMode) {
-                            if (gestureMode == "PHOTO") {
-                                detectTransformGestures { _, pan, zoom, rot ->
-                                    val nextPanX = state.photoPanX + pan.x / size.width.coerceAtLeast(1)
-                                    val nextPanY = state.photoPanY + pan.y / size.height.coerceAtLeast(1)
-                                    // Soft snap to exact center (0, 0)
-                                    val snappedX = if (abs(nextPanX) < 0.012f) 0f else nextPanX.coerceIn(-0.6f, 0.6f)
-                                    val snappedY = if (abs(nextPanY) < 0.012f) 0f else nextPanY.coerceIn(-0.6f, 0.6f)
-                                    val rawRot = state.photoRotationDeg + rot
-                                    val snappedRot = when {
-                                        abs(rawRot) < 2f -> 0f
-                                        abs(rawRot - 90f) < 2f -> 90f
-                                        abs(rawRot + 90f) < 2f -> -90f
-                                        else -> rawRot.coerceIn(-180f, 180f)
-                                    }
-                                    state = state.copy(
-                                        photoZoom = (state.photoZoom * zoom).coerceIn(0.5f, 5f),
-                                        photoPanX = snappedX,
-                                        photoPanY = snappedY,
-                                        photoRotationDeg = snappedRot
-                                    )
+                        .pointerInput(gestureMode, tiled) {
+                            if (gestureMode == "PHOTO" && !tiled) {
+                                detectTransformGestures { centroid, pan, zoom, rotation ->
+                                    state = PrintGeometry.transformPhoto(state, size.width.toFloat(),
+                                        centroid.x, centroid.y, pan.x, pan.y, zoom, rotation)
                                 }
                             }
                         }
-                )
-            }
-            Row(
-                modifier = Modifier.align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StudioBadge(
-                    text = "${metrics.effectivePpi} PPI · ${metrics.ppiQualityLabel.substringBefore(" ")}",
-                    color = if (metrics.effectivePpi >= 280) MaterialTheme.colorScheme.tertiary else if (metrics.effectivePpi >= 180) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                )
-                StudioBadge(
-                    text = if (metrics.totalTiles > 1) "${metrics.totalTiles}-page Poster" else "${metrics.paperUtilizationPct}% Sheet Used",
-                    color = MaterialTheme.colorScheme.secondary
-                )
+                ) {
+                    drawIntoCanvas { canvas ->
+                        PrintEngine.drawPreview(canvas.nativeCanvas, source, state, size.width, size.height, tileIndex)
+                    }
+                }
+            } else {
+                Text("Choose a photo", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.align(Alignment.Center))
             }
         }
-
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (valid && sourceBitmap != null) "Preview ${metrics.effectivePpi} PPI" else "No print preview",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f))
+            if (pageCount > 1) {
+                TextButton(onClick = { tileIndex-- }, enabled = tileIndex > 0) { Text("Prev") }
+                Text("${tileIndex + 1}/$pageCount", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { tileIndex++ }, enabled = tileIndex < pageCount - 1) { Text("Next") }
+            } else Text("${metrics.paperUtilizationPct}% used", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        },
+        controls = { panelHeight, wide ->
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf("PHOTO" to "Photo Fit", "PAPER" to "Paper & Frame", "LAYOUT" to "Mat & Bleed", "TILE" to "Poster Tile").forEach { (id, lbl) ->
-                        FilterChip(selected = activeTab == id, onClick = { activeTab = id }, label = { Text(lbl) })
+                        FilterChip(selected = activeTab == id, onClick = { activeTab = id }, label = { Text(lbl) }, enabled = !tiled || id == "PAPER" || id == "TILE")
                     }
                 }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(172.dp)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -268,7 +267,7 @@ fun PrintStudioScreen(
                             StudioSlider("Horizontal Shift", state.photoPanX, -0.5f..0.5f, defaultValue = 0f, formatValue = { "%+.0f%%".format(it * 100) }) { state = state.copy(photoPanX = it) }
                             StudioSlider("Vertical Shift", state.photoPanY, -0.5f..0.5f, defaultValue = 0f, formatValue = { "%+.0f%%".format(it * 100) }) { state = state.copy(photoPanY = it) }
                             StudioSlider("Rotation", state.photoRotationDeg, -180f..180f, defaultValue = 0f, formatValue = { "%+.0f°".format(it) }) { state = state.copy(photoRotationDeg = it) }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FilterChip(
                                     selected = state.photoFlipX,
                                     onClick = { state = state.copy(photoFlipX = !state.photoFlipX) },
@@ -298,7 +297,7 @@ fun PrintStudioScreen(
                             Text("Frame / Print Size", style = MaterialTheme.typography.titleSmall)
                             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 PrintCatalog.papers.filter { it.category != "Document" }.forEach { f ->
-                                    FilterChip(selected = state.frameId == f.id, onClick = { state = state.copy(frameId = f.id) }, label = { Text(f.label, style = MaterialTheme.typography.labelSmall) })
+                                    FilterChip(selected = state.frameId == f.id, enabled = !tiled, onClick = { state = state.copy(frameId = f.id) }, label = { Text(f.label, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -323,10 +322,15 @@ fun PrintStudioScreen(
                         }
 
                         "TILE" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Large-Format Poster Tiling (splits photo across sheets)", style = MaterialTheme.typography.titleSmall)
+                            Text("Poster tiling", style = MaterialTheme.typography.titleSmall)
                             StudioSlider("Columns", state.tiledCols.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledCols = it.toInt()) }
                             StudioSlider("Rows", state.tiledRows.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledRows = it.toInt()) }
-                            Text("Total pages exported: ${state.tiledCols * state.tiledRows} (${paper.label} each)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PrintFitMode.entries.forEach { fit ->
+                                    FilterChip(selected = state.fitMode == fit, onClick = { state = state.copy(fitMode = fit) }, label = { Text(fit.label) })
+                                }
+                            }
+                            Text("Total pages: ${state.tiledCols * state.tiledRows} (${paper.label} each). Photo framing is not applied to tiled posters.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -340,32 +344,36 @@ fun PrintStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
+                        enabled = valid && sourceBitmap != null && !exporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@OutlinedButton
+                            val snapshot = state
+                            exporting = true
                             scope.launch {
                                 try {
-                                    val pdf = withContext(Dispatchers.IO) { PrintEngine.exportTrueSizePdf(context, "Kroma_Print", src, state) }
-                                    DiagnosticLogger.info("Print", "exportPdf", "Exported ${paper.label} PDF (${pdf.length() / 1024} KB)")
-                                    onMessage("Exported true-size PDF (${pdf.length() / 1024} KB)")
-                                    try { MediaExportManager.shareFile(context, pdf, "application/pdf") } catch (_: Throwable) {}
-                                } catch (t: Throwable) {
-                                    DiagnosticLogger.error("Print", "exportPdfFailed", "PDF export failed: ${t.message}", throwable = t)
-                                    onMessage("PDF export failed: ${t.localizedMessage}")
-                                }
+                                    val result = withContext(Dispatchers.IO) { PrintEngine.exportOriginalPdf(context, "Kroma_Print", snapshot) }
+                                    MediaExportManager.shareFile(context, result.file, "application/pdf")
+                                    onMessage("PDF ready · " + result.metrics.effectivePpi + " PPI. Choose actual size when printing.")
+                                    DiagnosticLogger.info("Print", "exportPdf", "PDF created at " + result.metrics.effectivePpi + " PPI")
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    DiagnosticLogger.error("Print", "exportPdfFailed", "PDF export failed", throwable = e)
+                                    onMessage("Could not export PDF: " + (e.localizedMessage ?: "Unknown error"))
+                                } finally { exporting = false }
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("print_export_pdf_button")
+                        modifier = Modifier.weight(1f).testTag("print_export_pdf_button")
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save PDF")
+                        Text(if (exporting) "Rendering…" else "Save PDF")
                     }
                     Button(
+                        enabled = valid && sourceBitmap != null && !exporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@Button
-                            PrintEngine.launchNativePrint(context, "Kroma Print ${frame.label}", src, state)
+                            try { PrintEngine.launchNativePrint(context, "Kroma Print " + frame.label, state) }
+                            catch (e: Exception) { onMessage(e.localizedMessage ?: "Could not open printing") }
                         },
-                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("print_native_button")
+                        modifier = Modifier.weight(1.2f).testTag("print_native_button")
                     ) {
                         Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -374,5 +382,6 @@ fun PrintStudioScreen(
                 }
             }
         }
-    }
+        }
+    )
 }

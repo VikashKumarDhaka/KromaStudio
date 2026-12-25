@@ -23,7 +23,7 @@ val LightroomMuted = Color(0xFF5A5A68)
 // Restrained Studio Accents
 val StudioAmber = Color(0xFFE8A838)
 val StudioAmberDim = Color(0xFF3A2D14)
-val StudioAmberDark = Color(0xFFC48012)
+val StudioAmberDark = Color(0xFF8A5209)
 val StudioInkOnAmber = Color(0xFF15120A)
 
 // Multi-track semantic accents (restrained, technical)

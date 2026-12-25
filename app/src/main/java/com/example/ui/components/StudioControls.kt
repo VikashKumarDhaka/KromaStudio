@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +31,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,12 +46,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.model.ColorWheelValue
 import com.example.model.CurvePoint
 import com.example.model.HistogramData
-import com.example.model.ScopeMode
 import com.example.model.WorkspaceMode
 import com.example.ui.theme.HistBlue
 import com.example.ui.theme.HistGreen
@@ -74,6 +81,9 @@ fun StudioSlider(
     testTag: String = "slider_${label.lowercase().replace(" ", "_")}",
     onValueChange: (Float) -> Unit
 ) {
+    val latestChange by rememberUpdatedState(onValueChange)
+    val reset = defaultValue.coerceIn(range.start, range.endInclusive)
+    val safeValue = value.coerceIn(range.start, range.endInclusive)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -82,8 +92,8 @@ fun StudioSlider(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(defaultValue) {
-                    detectTapGestures(onDoubleTap = { onValueChange(defaultValue) })
+                .pointerInput(reset) {
+                    detectTapGestures(onDoubleTap = { latestChange(reset) })
                 },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -94,20 +104,24 @@ fun StudioSlider(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = formatValue(value),
+                text = formatValue(safeValue),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (kotlin.math.abs(value - defaultValue) > 0.01f) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            value = safeValue,
+            onValueChange = { latestChange(it.coerceIn(range.start, range.endInclusive)) },
             valueRange = range,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
+                .minimumInteractiveComponentSize()
                 .testTag(testTag)
-                .semantics { contentDescription = "$label slider" },
+                .semantics {
+                    contentDescription = label
+                    stateDescription = formatValue(safeValue)
+                    customActions = listOf(CustomAccessibilityAction("Reset to default") { latestChange(reset); true })
+                },
             colors = SliderDefaults.colors(
                 thumbColor = accentColor,
                 activeTrackColor = accentColor,
@@ -131,7 +145,8 @@ fun WorkspaceModeToggle(
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-            .padding(2.dp),
+            .padding(2.dp)
+            .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         WorkspaceMode.entries.forEach { item ->
@@ -141,7 +156,7 @@ fun WorkspaceModeToggle(
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable { onModeChange(item) }
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onModeChange(item) })
                     .padding(horizontal = 10.dp, vertical = 5.dp)
                     .testTag("mode_${item.name.lowercase()}"),
                 contentAlignment = Alignment.Center
@@ -157,12 +172,11 @@ fun WorkspaceModeToggle(
 }
 
 /**
- * Real-time RGB + Luma Histogram, Waveform, or Vectorscope visualization rendered via Compose Canvas.
+ * Measured RGB and luma histogram rendered from actual photo pixel data.
  */
 @Composable
 fun StudioScopeView(
     histogram: HistogramData,
-    scopeMode: ScopeMode = ScopeMode.HISTOGRAM,
     modifier: Modifier = Modifier
 ) {
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.86f)
@@ -186,8 +200,6 @@ fun StudioScopeView(
                 drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
             }
 
-            when (scopeMode) {
-                ScopeMode.HISTOGRAM -> {
                     fun drawChannel(bins: FloatArray, color: Color, fillAlpha: Float) {
                         val path = Path().apply {
                             moveTo(0f, h)
@@ -206,49 +218,6 @@ fun StudioScopeView(
                     drawChannel(histogram.green, HistGreen, 0.22f)
                     drawChannel(histogram.blue, HistBlue, 0.22f)
                     drawChannel(histogram.luma, HistLuma, 0.14f)
-                }
-
-                ScopeMode.WAVEFORM -> {
-                    val bins = histogram.luma
-                    val colW = w / bins.size.coerceAtLeast(1)
-                    bins.forEachIndexed { idx, v ->
-                        val x = idx * colW + colW * 0.5f
-                        val barH = v * h * 0.9f
-                        drawLine(
-                            color = HistLuma.copy(alpha = 0.55f),
-                            start = Offset(x, h - barH * 0.35f),
-                            end = Offset(x, h - barH),
-                            strokeWidth = (colW * 0.7f).coerceAtLeast(1.5f),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-
-                ScopeMode.VECTORSCOPE -> {
-                    val cx = w / 2f
-                    val cy = h / 2f
-                    val r = min(w, h) * 0.44f
-                    drawCircle(gridColor, r, Offset(cx, cy), style = Stroke(1.2f))
-                    drawCircle(gridColor, r * 0.5f, Offset(cx, cy), style = Stroke(1f))
-                    // Draw 6 color vector target ticks (R, Mg, B, Cy, G, Yl)
-                    val targetColors = listOf(HistRed, Color(0xFFD96BF5), HistBlue, Color(0xFF3EC4D4), HistGreen, Color(0xFFE8D04E))
-                    targetColors.forEachIndexed { idx, col ->
-                        val angle = idx * (PI / 3.0)
-                        val tx = cx + (cos(angle) * r * 0.78f).toFloat()
-                        val ty = cy + (sin(angle) * r * 0.78f).toFloat()
-                        drawCircle(col.copy(alpha = 0.85f), 4f, Offset(tx, ty))
-                    }
-                    // Plot RGB distribution cloud approximated from histogram channel balance
-                    val bins = histogram.red.indices
-                    for (i in bins step 2) {
-                        val dr = histogram.red[i] - histogram.blue[i]
-                        val dg = histogram.green[i] - histogram.luma[i]
-                        val px = (cx + dr * r * 0.85f).coerceIn(cx - r, cx + r)
-                        val py = (cy - dg * r * 0.85f).coerceIn(cy - r, cy + r)
-                        drawCircle(Color(0xFFE8A838).copy(alpha = 0.6f), 2.5f, Offset(px, py))
-                    }
-                }
-            }
         }
     }
 }
@@ -266,32 +235,64 @@ fun InteractiveToneCurveEditor(
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
     val sorted = remember(points) { points.sortedBy { it.x } }
+    val latestPoints by rememberUpdatedState(sorted)
+    val latestPointsChange by rememberUpdatedState(onPointsChange)
+    var selectedPoint by remember { mutableIntStateOf(0) }
+    fun moveY(delta: Float): Boolean {
+        val updated = latestPoints.toMutableList()
+        if (updated.isEmpty()) return false
+        val i = selectedPoint.coerceIn(0, updated.lastIndex)
+        updated[i] = updated[i].copy(y = (updated[i].y + delta).coerceIn(0f, 1f))
+        latestPointsChange(updated)
+        return true
+    }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-            .pointerInput(sorted) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val nx = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    val ny = (1f - change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
-                    // Move nearest control point
-                    val nearestIdx = sorted.indices.minByOrNull { idx ->
-                        val dx = sorted[idx].x - nx
-                        val dy = sorted[idx].y - ny
-                        dx * dx + dy * dy
-                    } ?: return@detectDragGestures
-
-                    val updated = sorted.toMutableList()
-                    val minX = if (nearestIdx == 0) 0f else (updated[nearestIdx - 1].x + 0.05f)
-                    val maxX = if (nearestIdx == updated.lastIndex) 1f else (updated[nearestIdx + 1].x - 0.05f)
-                    updated[nearestIdx] = CurvePoint(
-                        x = if (nearestIdx == 0) 0f else if (nearestIdx == updated.lastIndex) 1f else nx.coerceIn(minX, maxX),
-                        y = ny
+            .semantics {
+                contentDescription = "Tone curve"
+                if (sorted.isNotEmpty()) {
+                    val index = selectedPoint.coerceIn(0, sorted.lastIndex)
+                    stateDescription = "Point " + (index + 1) + " of " + sorted.size + ", output " + (sorted[index].y * 100).toInt() + " percent"
+                    customActions = listOf(
+                        CustomAccessibilityAction("Select next point") { selectedPoint = (index + 1) % sorted.size; true },
+                        CustomAccessibilityAction("Raise output") { moveY(.02f) },
+                        CustomAccessibilityAction("Lower output") { moveY(-.02f) }
                     )
-                    onPointsChange(updated)
+                }
+            }
+            .pointerInput(Unit) {
+                val inset = 10.dp.toPx()
+                fun x(px: Float) = ((px - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                fun y(py: Float) = (1f - (py - inset) / (size.height - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                var active = -1
+                var working = emptyList<CurvePoint>()
+                detectDragGestures(onDragStart = { start ->
+                    working = latestPoints.toList()
+                    active = working.indices.minByOrNull { index ->
+                        val dx = working[index].x - x(start.x)
+                        val dy = working[index].y - y(start.y)
+                        dx * dx + dy * dy
+                    } ?: -1
+                    if (active >= 0) selectedPoint = active
+                }, onDragEnd = { active = -1 }, onDragCancel = { active = -1 }) { change, _ ->
+                    if (active !in working.indices) return@detectDragGestures
+                    change.consume()
+                    val next = working.toMutableList()
+                    val lo = if (active == 0) 0f else next[active - 1].x + .05f
+                    val hi = if (active == next.lastIndex) 1f else next[active + 1].x - .05f
+                    val nx = when {
+                        active == 0 -> 0f
+                        active == next.lastIndex -> 1f
+                        lo <= hi -> x(change.position.x).coerceIn(lo, hi)
+                        else -> next[active].x
+                    }
+                    next[active] = CurvePoint(nx, y(change.position.y))
+                    working = next
+                    latestPointsChange(next)
                 }
             }
     ) {
@@ -339,6 +340,8 @@ fun ColorGradingWheel(
     onChange: (ColorWheelValue) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val latestValue by rememberUpdatedState(value)
+    val latestWheelChange by rememberUpdatedState(onChange)
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
@@ -350,9 +353,19 @@ fun ColorGradingWheel(
                 .size(96.dp)
                 .clip(CircleShape)
                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                .pointerInput(value) {
+                .semantics {
+                    contentDescription = label + " color wheel"
+                    stateDescription = "Hue " + value.hue.toInt() + " degrees, saturation " + (value.saturation * 100).toInt() + " percent"
+                    customActions = listOf(
+                        CustomAccessibilityAction("Rotate hue") { latestWheelChange(latestValue.copy(hue = (latestValue.hue + 15f) % 360f)); true },
+                        CustomAccessibilityAction("Increase saturation") { latestWheelChange(latestValue.copy(saturation = (latestValue.saturation + .05f).coerceAtMost(1f))); true },
+                        CustomAccessibilityAction("Decrease saturation") { latestWheelChange(latestValue.copy(saturation = (latestValue.saturation - .05f).coerceAtLeast(0f))); true },
+                        CustomAccessibilityAction("Reset wheel") { latestWheelChange(ColorWheelValue()); true }
+                    )
+                }
+                .pointerInput(Unit) {
                     detectTapGestures(
-                        onDoubleTap = { onChange(ColorWheelValue()) },
+                        onDoubleTap = { latestWheelChange(ColorWheelValue()) },
                         onTap = { offset ->
                             val cx = size.width / 2f
                             val cy = size.height / 2f
@@ -361,11 +374,11 @@ fun ColorGradingWheel(
                             val r = min(cx, cy).coerceAtLeast(1f)
                             val sat = (sqrt(dx * dx + dy * dy) / r).coerceIn(0f, 1f)
                             val hue = ((atan2(dy, dx) * 180.0 / PI) + 360.0).toFloat() % 360f
-                            onChange(value.copy(hue = hue, saturation = sat))
+                            latestWheelChange(latestValue.copy(hue = hue, saturation = sat))
                         }
                     )
                 }
-                .pointerInput(value) {
+                .pointerInput(Unit) {
                     detectDragGestures { change, _ ->
                         change.consume()
                         val cx = size.width / 2f
@@ -375,7 +388,7 @@ fun ColorGradingWheel(
                         val r = min(cx, cy).coerceAtLeast(1f)
                         val sat = (sqrt(dx * dx + dy * dy) / r).coerceIn(0f, 1f)
                         val hue = ((atan2(dy, dx) * 180.0 / PI) + 360.0).toFloat() % 360f
-                        onChange(value.copy(hue = hue, saturation = sat))
+                        latestWheelChange(latestValue.copy(hue = hue, saturation = sat))
                     }
                 }
         ) {

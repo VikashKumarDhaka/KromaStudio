@@ -1,0 +1,163 @@
+name: Android PR validation
+
+on:
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Test, build and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Generate disposable debug signing key
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Run unit and Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+      - name: Build isolated review APK
+        run: ./gradlew :app:assembleDebug -PkromaReviewBuild=true --no-daemon
+      - name: Verify isolated application ID
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          aapt="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -n 1)"
+          "$aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > review-apk-info.txt
+          grep -F "package: name='com.aistudio.kromastudio.xrkmpz.review'" review-apk-info.txt
+          grep -F "application-label:'KromaStudio Review'" review-apk-info.txt
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KromaStudio-review-debug-${{ github.run_id }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run Android lint
+        run: ./gradlew :app:lintDebug --no-daemon
+      - name: Upload test and lint reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KromaStudio-validation-reports-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  device-regressions:
+    name: Android 16 instrumented regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Generate disposable review signing key
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Validate emulator runner helper
+        timeout-minutes: 1
+        run: bash scripts/ci/test-android-emulator.sh
+      - name: Compile instrumentation APK
+        run: ./gradlew :app:assembleDebugAndroidTest -PkromaReviewBuild=true --no-daemon
+      - name: Resolve installed Android SDK tools
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$sdk" || { echo "Android SDK unavailable: $sdk"; exit 1; }
+          manager="$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$manager" ] || [ ! -x "$manager" ]; then
+            archive="$RUNNER_TEMP/android-commandline-tools.zip"
+            curl -fL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$archive"
+            echo "040d3996a65543d22ec4bf73e4c37aa37a8d4af4  $archive" | sha1sum --check -
+            temp="$(mktemp -d)"
+            unzip -q "$archive" -d "$temp"
+            mkdir -p "$sdk/cmdline-tools"
+            test ! -e "$sdk/cmdline-tools/22.0" || { echo "Incomplete existing command-line tools installation"; exit 1; }
+            mv "$temp/cmdline-tools" "$sdk/cmdline-tools/22.0"
+            manager="$sdk/cmdline-tools/22.0/bin/sdkmanager"
+          fi
+          test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          "$manager" --version
+      - name: Install Android 16 emulator image
+        timeout-minutes: 9
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
+          # Use the same explicit writable AVD home for avdmanager and the emulator.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/kroma-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager -v create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64" --path "$ANDROID_AVD_HOME/kroma_api36.avd"
+          ls -la "$ANDROID_AVD_HOME"
+          test -f "$ANDROID_AVD_HOME/kroma_api36.ini"
+          test -f "$ANDROID_AVD_HOME/kroma_api36.avd/config.ini"
+          emulator -list-avds | grep -Fx kroma_api36
+      - name: Install emulator runtime dependencies
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends libpulse0 libgl1 libegl1 libx11-xcb1 libxkbcommon0 libnss3
+          # Report the native dependency scan before starting the Android image.
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          "$ANDROID_HOME/emulator/emulator" -version
+      - name: Start Android 16 emulator
+        timeout-minutes: 8
+        run: bash scripts/ci/android-emulator.sh start
+      - name: Run real Android instrumentation
+        timeout-minutes: 18
+        run: ./gradlew :app:connectedDebugAndroidTest -PkromaReviewBuild=true --no-daemon
+      - name: Capture emulator evidence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: bash scripts/ci/android-emulator.sh capture
+      - name: Upload Android regression evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KromaStudio-device-regression-${{ github.run_id }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            emulator.log
+            android-device.log
+            screenshots/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop emulator
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        run: bash scripts/ci/android-emulator.sh stop
