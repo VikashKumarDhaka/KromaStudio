@@ -293,6 +293,7 @@ fun VideoEditorScreen(
         val wide = maxWidth >= 620.dp && maxWidth > maxHeight
         val panelHeight = (maxHeight * .25f).coerceIn(100.dp, 210.dp)
         val timelineHeight = (maxHeight * .23f).coerceIn(112.dp, 176.dp)
+        val widePanelHeight = (maxHeight - timelineHeight - 122.dp).coerceAtLeast(90.dp)
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -315,7 +316,7 @@ fun VideoEditorScreen(
                     }
                     Column(Modifier.weight(1f).fillMaxSize()) {
                         EditorTimeline(state, uiState.selectedClipId, uiState.playheadMs, zoom, onAddClipClick, onSelectClip, onSeek, Modifier.fillMaxWidth().height(timelineHeight))
-                        tools((maxHeight - timelineHeight - 122.dp).coerceAtLeast(90.dp))
+                        tools(widePanelHeight)
                     }
                 }
             } else {
