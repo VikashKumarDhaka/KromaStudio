@@ -87,6 +87,9 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+      - name: Validate emulator runner helper
+        timeout-minutes: 1
+        run: bash scripts/ci/test-android-emulator.sh
       - name: Compile instrumentation APK
         run: ./gradlew :app:assembleDebugAndroidTest -PkromaReviewBuild=true --no-daemon
       - name: Resolve installed Android SDK tools
@@ -110,35 +113,21 @@ jobs:
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
           "$manager" --version
-      - name: Start Android 16 emulator
+      - name: Install Android 16 emulator image
+        timeout-minutes: 9
         run: |
-          test -e /dev/kvm || { echo "KVM unavailable on this runner"; exit 1; }
-          sudo chmod a+rw /dev/kvm
           sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
           echo no | avdmanager create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd kroma_api36 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -memory 4096 -cores 2 > emulator.log 2>&1 &
-          timeout 300 adb wait-for-device
-          for attempt in $(seq 1 90); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
-            sleep 5
-          done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
-          adb shell wm dismiss-keyguard
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+      - name: Start Android 16 emulator
+        timeout-minutes: 8
+        run: bash scripts/ci/android-emulator.sh start
       - name: Run real Android instrumentation
+        timeout-minutes: 18
         run: ./gradlew :app:connectedDebugAndroidTest -PkromaReviewBuild=true --no-daemon
       - name: Capture emulator evidence
         if: always()
-        run: |
-          adb logcat -d -t 10000 > android-device.log || true
-          mkdir -p screenshots
-          for name in review_print_landscape review_home_portrait review_diagnostics_portrait; do
-            if ! adb exec-out run-as com.aistudio.kromastudio.xrkmpz.review cat "cache/$name.png" > "screenshots/$name.png"; then
-              rm -f "screenshots/$name.png"
-            fi
-          done
+        timeout-minutes: 2
+        run: bash scripts/ci/android-emulator.sh capture
       - name: Upload Android regression evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -154,4 +143,5 @@ jobs:
           retention-days: 7
       - name: Stop emulator
         if: always()
-        run: adb emu kill || true
+        timeout-minutes: 1
+        run: bash scripts/ci/android-emulator.sh stop
