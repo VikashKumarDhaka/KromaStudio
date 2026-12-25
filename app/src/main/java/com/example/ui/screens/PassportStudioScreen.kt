@@ -298,10 +298,10 @@ fun PassportStudioScreen(
             }
         }
         },
-        controls = { panelHeight ->
+        controls = { panelHeight, wide ->
         // Control Panel
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Panel Tab Selector
                 Row(
                     modifier = Modifier
@@ -318,7 +318,7 @@ fun PassportStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(panelHeight)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {

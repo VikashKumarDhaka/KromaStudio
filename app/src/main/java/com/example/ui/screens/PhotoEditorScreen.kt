@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -491,19 +490,19 @@ fun PhotoEditorScreen(
             }
         }
         },
-        controls = { panelHeight ->
+        controls = { panelHeight, wide ->
         // Bottom Tool Control Panel
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Active Tool Body (compact scrollable dock)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(panelHeight)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {

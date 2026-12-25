@@ -242,9 +242,9 @@ fun PrintStudioScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         },
-        controls = { panelHeight ->
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
+        controls = { panelHeight, wide ->
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -257,7 +257,7 @@ fun PrintStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(panelHeight)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -267,7 +267,7 @@ fun PrintStudioScreen(
                             StudioSlider("Horizontal Shift", state.photoPanX, -0.5f..0.5f, defaultValue = 0f, formatValue = { "%+.0f%%".format(it * 100) }) { state = state.copy(photoPanX = it) }
                             StudioSlider("Vertical Shift", state.photoPanY, -0.5f..0.5f, defaultValue = 0f, formatValue = { "%+.0f%%".format(it * 100) }) { state = state.copy(photoPanY = it) }
                             StudioSlider("Rotation", state.photoRotationDeg, -180f..180f, defaultValue = 0f, formatValue = { "%+.0f°".format(it) }) { state = state.copy(photoRotationDeg = it) }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FilterChip(
                                     selected = state.photoFlipX,
                                     onClick = { state = state.copy(photoFlipX = !state.photoFlipX) },
@@ -322,7 +322,7 @@ fun PrintStudioScreen(
                         }
 
                         "TILE" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Poster tiling · first page preview", style = MaterialTheme.typography.titleSmall)
+                            Text("Poster tiling", style = MaterialTheme.typography.titleSmall)
                             StudioSlider("Columns", state.tiledCols.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledCols = it.toInt()) }
                             StudioSlider("Rows", state.tiledRows.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledRows = it.toInt()) }
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

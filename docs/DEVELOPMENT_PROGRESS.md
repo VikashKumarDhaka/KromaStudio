@@ -10,8 +10,8 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
 | 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer passed automated gates (run 51701449006, attempt 2; recovered from compile/lint issues and transient Robolectric dependency download failure). Stage 5E print and transition output passed all automated gates (run 51702610300; corrected ID studio native-print integration after run 51702231027). Remaining advanced effects pending. |
-| 6 | Stage 6A candidate: adaptive workspaces, accessible controls, diagnostics privacy and resource lifecycle; CI pending. |
-| 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
+| 6 | Stage 6A adaptive workspaces, accessible controls, diagnostics privacy and resource lifecycle passed all automated gates (run 51703428469). |
+| 7 | Stage 7A candidate — Android 16 instrumented regression gate, starter project correction and landscape panel sizing; CI pending. No final APK designation. |
 
 ## Stage 2A — discovery, library integrity and external files
 - Remove folder scan depth/item caps using iterative traversal with visited document IDs, cancellation between rows, serialized scans. Retain previous folder results after provider failure. Avoid decoder probing on every file.
@@ -94,6 +94,14 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Avoid competing media playback during editor preview or voice recording, stop editor resources on background/exit, release failed microphone setup, cap voice recording to available timeline duration and prevent export during recording.
 - Add privacy/JSON/concurrency, adaptive layout, continuous history and custom ID sizing tests. Real TalkBack, landscape/small-screen visual review and memory/frame performance measurements remain necessary.
 - References: [Android backup rules](https://developer.android.com/identity/data/autobackup), [Compose accessibility](https://developer.android.com/develop/ui/compose/accessibility).
+
+## Stage 7A — real Android regression and starter integrity
+- Correct seed data for newly created demo projects: use the two actual JPEG assets, supported cut/dip transition and captions; eliminate nonexistent audio, fake beat markers and misleading RAW/4K labels. Existing user projects and saved older demos are preserved and not rewritten.
+- Make landscape editing control columns consume remaining height with a weighted scrollable body rather than allocating a fixed panel that can push the export/print footer out of its available space. Update poster tab wording; keep horizontal chip rows scrollable.
+- Add instrumented regression tests that encode a real two-clip timeline with a synthetic silent WAV fixture, inspect actual tracks, duration and distinct decoded frames, verify audio-only output and direct trimmed WAV/M4A extraction, and seek forward/back on the real playback controller until both UI and decoder settle. Test real photo pixel changes, JPEG ID dimensions/size/PPI, collage output, and exact PDF page count/size. Add an orientation/navigation test with screenshots of key surfaces. Add a pure regression test for new sample viability.
+- Add a separate Android 16 emulator CI job (KVM, explicit software graphics mode), compile instrumentation APK, run connected tests, capture reports/logs/screenshots. Existing unit, build, isolated-ID and lint gates unchanged. Emulator job is not yet verified; it cannot substitute for the physical-phone/driver checklist in [DEVICE_ACCEPTANCE.md](DEVICE_ACCEPTANCE.md).
+- Reference: [emulator acceleration](https://developer.android.com/studio/run/emulator-acceleration), [Compose test APIs](https://developer.android.com/reference/kotlin/androidx/compose/ui/test/package-summary).
+- Release remains gated. Further professional effect implementations, visual audit and hardware-only compatibility require subsequent scoped work; no universal file/codec promise.
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

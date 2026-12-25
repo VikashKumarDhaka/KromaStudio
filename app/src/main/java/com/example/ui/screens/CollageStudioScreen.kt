@@ -246,9 +246,9 @@ fun CollageStudioScreen(
             }
         }
         },
-        controls = { panelHeight ->
-        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column {
+        controls = { panelHeight, wide ->
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+            Column(modifier = if (wide) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -261,7 +261,7 @@ fun CollageStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(panelHeight)
+                        .then(if (wide) Modifier.weight(1f) else Modifier.height(panelHeight))
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {

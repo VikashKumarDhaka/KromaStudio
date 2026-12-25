@@ -27,7 +27,7 @@ internal fun AdaptiveStudioWorkspace(
     modifier: Modifier,
     header: @Composable () -> Unit,
     preview: @Composable ColumnScope.() -> Unit,
-    controls: @Composable (Dp) -> Unit
+    controls: @Composable (Dp, Boolean) -> Unit
 ) {
     BoxWithConstraints(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
         val wide = StudioLayoutPolicy.wide(maxWidth.value, maxHeight.value)
@@ -37,11 +37,11 @@ internal fun AdaptiveStudioWorkspace(
             if (wide) {
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     Column(Modifier.weight(.53f).fillMaxHeight()) { preview() }
-                    Column(Modifier.weight(.47f).fillMaxHeight()) { controls(panel) }
+                    Column(Modifier.weight(.47f).fillMaxHeight()) { controls(panel, true) }
                 }
             } else {
                 preview()
-                controls(panel)
+                controls(panel, false)
             }
         }
     }

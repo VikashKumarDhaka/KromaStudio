@@ -224,7 +224,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             repository.saveProject(
                 StudioProject(
                     id = "starter_coastal",
-                    title = "Coastal Dusk RAW",
+                    title = "Coastal Dusk",
                     kind = ProjectKind.PHOTO,
                     sourceUri = "",
                     sampleDrawableName = "img_sample_editorial",
@@ -232,7 +232,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAtMs = now - 1800_000L,
                     isAutosaveDirty = false,
                     stateJson = repository.encodePhotoState(landscapeState),
-                    formatTag = "DNG/RAW"
+                    formatTag = "JPEG"
                 )
             )
             repository.saveProject(
@@ -249,45 +249,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     formatTag = "JPEG"
                 )
             )
-            val sampleVideo = VideoProjectState(
-                clips = listOf(
-                    VideoClipItem(
-                        id = "clip_1",
-                        name = "Intro — Basalt Coast",
-                        sourceUri = "",
-                        sampleDrawableName = "img_sample_editorial",
-                        sourceDurationMs = 6000L,
-                        trimEndMs = 6000L,
-                        transitionIn = TransitionType.CROSS_DISSOLVE
-                    ),
-                    VideoClipItem(
-                        id = "clip_2",
-                        name = "Cut — Studio Loft",
-                        sourceUri = "",
-                        sampleDrawableName = "img_sample_portrait",
-                        sourceDurationMs = 5000L,
-                        trimEndMs = 5000L,
-                        transitionIn = TransitionType.SLIDE_LEFT
-                    )
-                ),
-                subtitles = listOf(
-                    SubtitleCue("sub_1", 1, 500L, 3200L, "Golden hour over basalt stacks"),
-                    SubtitleCue("sub_2", 2, 6200L, 9400L, "Captured on natural window key light")
-                ),
-                audioTracks = listOf(
-                    AudioTrackItem(
-                        id = "aud_bed",
-                        name = "Ambient Room Tone",
-                        sourceUri = "",
-                        startMs = 0L,
-                        durationMs = 11000L,
-                        volume = 0.6f,
-                        autoDucking = true,
-                        beatSyncMarkersMs = listOf(1000L, 2500L, 4000L, 6000L, 8000L, 9500L)
-                    )
-                ),
-                aspectRatio = AspectRatioOption.R_16_9
-            )
+            val sampleVideo = com.example.model.starterVideoProject()
             repository.saveProject(
                 StudioProject(
                     id = "starter_reel",
@@ -299,7 +261,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAtMs = now - 9000_000L,
                     isAutosaveDirty = false,
                     stateJson = repository.encodeVideoState(sampleVideo),
-                    formatTag = "MP4/4K"
+                    formatTag = "Image sequence"
                 )
             )
         }

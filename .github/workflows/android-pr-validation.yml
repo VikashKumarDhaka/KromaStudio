@@ -65,3 +65,72 @@ jobs:
             app/build/reports/lint-results-debug.*
           if-no-files-found: warn
           retention-days: 7
+
+  device-regressions:
+    name: Android 16 instrumented regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Generate disposable review signing key
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Compile instrumentation APK
+        run: ./gradlew :app:assembleDebugAndroidTest -PkromaReviewBuild=true --no-daemon
+      - name: Start Android 16 emulator
+        run: |
+          test -e /dev/kvm || { echo "KVM unavailable on this runner"; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          sdkmanager "emulator" "platform-tools" "system-images;android-36;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name kroma_api36 --package "system-images;android-36;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd kroma_api36 -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader -memory 4096 -cores 2 > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device
+          for attempt in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 5
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Run real Android instrumentation
+        run: ./gradlew :app:connectedDebugAndroidTest -PkromaReviewBuild=true --no-daemon
+      - name: Capture emulator evidence
+        if: always()
+        run: |
+          adb logcat -d -t 10000 > android-device.log || true
+          mkdir -p screenshots
+          for name in review_print_landscape review_home_portrait review_diagnostics_portrait; do
+            if ! adb exec-out run-as com.aistudio.kromastudio.xrkmpz.review cat "cache/$name.png" > "screenshots/$name.png"; then
+              rm -f "screenshots/$name.png"
+            fi
+          done
+      - name: Upload Android regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KromaStudio-device-regression-${{ github.run_id }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            emulator.log
+            android-device.log
+            screenshots/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill || true
