@@ -50,6 +50,40 @@ internal object PrintGeometry {
 
     fun tiled(state: PrintStudioState): Boolean = state.tiledCols > 1 || state.tiledRows > 1
 
+    fun pageCount(state: PrintStudioState): Int =
+        state.tiledCols.coerceIn(1, 4) * state.tiledRows.coerceIn(1, 4)
+
+    data class Poster(val contentWidth: Float, val contentHeight: Float, val margin: Float,
+        val imageWidth: Float, val imageHeight: Float, val imageLeft: Float, val imageTop: Float) {
+        fun origin(pageIndex: Int, columns: Int): Pair<Float, Float> =
+            (pageIndex % columns * contentWidth) to (pageIndex / columns * contentHeight)
+    }
+
+    /** One fit/crop calculation for the assembled poster, then clip each page to its tile. */
+    fun poster(state: PrintStudioState, sourceWidth: Int, sourceHeight: Int): Poster {
+        val paper = paperSize(state)
+        val margin = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else
+            state.bleedMm.coerceIn(0f, min(paper.width, paper.height) / 4f)
+        val w = paper.width - margin * 2f
+        val h = paper.height - margin * 2f
+        val totalW = w * state.tiledCols.coerceIn(1, 4)
+        val totalH = h * state.tiledRows.coerceIn(1, 4)
+        val sx = totalW / sourceWidth.coerceAtLeast(1)
+        val sy = totalH / sourceHeight.coerceAtLeast(1)
+        val factor = if (state.fitMode == PrintFitMode.FIT) min(sx, sy) else max(sx, sy)
+        val iw = if (state.fitMode == PrintFitMode.STRETCH) totalW else sourceWidth.coerceAtLeast(1) * factor
+        val ih = if (state.fitMode == PrintFitMode.STRETCH) totalH else sourceHeight.coerceAtLeast(1) * factor
+        return Poster(w, h, margin, iw, ih, (totalW - iw) / 2f, (totalH - ih) / 2f)
+    }
+
+    fun selectedPages(pageCount: Int, ranges: List<IntRange>): List<Int> =
+        (0 until pageCount).filter { page -> ranges.any { page in it } }
+
+    // Keep multiple decoded bitmap allocations (EXIF transform, PDF) within a
+    // conservative fraction of the process heap; never promise an arbitrary PPI.
+    fun exportEdge(heapBytes: Long): Int =
+        kotlin.math.sqrt(heapBytes.coerceAtLeast(24L * 1024 * 1024) / 24.0).toInt().coerceIn(1200, 6000)
+
     /**
      * Pan is stored as a fraction of the physical photo opening, not the entire sheet.
      * Preserve the point under a pinch/rotate gesture, including multi-copy layouts.

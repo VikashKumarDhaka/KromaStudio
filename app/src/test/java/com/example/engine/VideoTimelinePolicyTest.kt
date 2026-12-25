@@ -46,4 +46,18 @@ class VideoTimelinePolicyTest {
         assertTrue(errors.any { it.contains("transition") })
         assertTrue(VideoTimelinePolicy.clipErrors(VideoProjectState(clips = listOf(clip(), clip("b")))).isEmpty())
     }
+    @Test fun dipToBlackUsesExistingTimelineAndReachesBlackAtCut() {
+        val a = VideoClipItem("a", "A", "content://test/a", sourceDurationMs = 1000)
+        val b = VideoClipItem("b", "B", "content://test/b", sourceDurationMs = 2000,
+            transitionIn = TransitionType.DIP_TO_BLACK, transitionDurationMs = 1000)
+        val dip = VideoTimelinePolicy.dips(listOf(a, b)).single()
+        assertEquals(1000L, dip.boundaryMs)
+        assertEquals(0f, dip.alpha(500), .001f)
+        assertEquals(.5f, dip.alpha(750), .001f)
+        assertEquals(1f, dip.alpha(1000), .001f)
+        assertEquals(.5f, dip.alpha(1250), .001f)
+        assertEquals(0f, dip.alpha(1500), .001f)
+        assertEquals(3000L, VideoTimelinePolicy.duration(listOf(a, b)))
+        assertTrue(VideoTimelinePolicy.clipErrors(VideoProjectState(clips = listOf(a, b))).isEmpty())
+    }
 }

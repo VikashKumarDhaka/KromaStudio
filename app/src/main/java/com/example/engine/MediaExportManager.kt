@@ -279,8 +279,9 @@ object MediaExportManager {
             require(!caps.lowStorageWarning) { "Insufficient storage space" }
             require(audioOnly || config.codec != VideoCodecOption.VP9) { "VP9/WebM export requires a WebM muxer; choose AVC, HEVC or AV1." }
             require(audioOnly || !config.hdrEnabled || caps.supportsHdr) { "HDR encoding is not supported by this device." }
-            require(audioOnly || !config.hdrEnabled || state.colorGrade == com.example.model.VideoColorGrade()) {
-                "HDR grading is not yet supported; choose SDR or reset color edits."
+            require(audioOnly || !config.hdrEnabled || (state.colorGrade == com.example.model.VideoColorGrade() &&
+                state.subtitles.isEmpty() && state.titleOverlayText.isBlank() && VideoTimelinePolicy.dips(state.clips).isEmpty())) {
+                "HDR grading, text overlays and dip transitions are not yet supported; choose SDR or reset the effects."
             }
             val mime = when (config.codec) {
                 VideoCodecOption.HEVC -> { require(audioOnly || caps.supportsHevcEncode) { "HEVC encoder is unavailable" }; MimeTypes.VIDEO_H265 }

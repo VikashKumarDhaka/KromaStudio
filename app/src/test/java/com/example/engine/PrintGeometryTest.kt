@@ -37,4 +37,26 @@ class PrintGeometryTest {
         assertEquals(0f, result.photoPanY, 0.001f)
         assertEquals(l, PrintGeometry.layout(result))
     }
+    @Test fun posterFitPreservesAspectAndTilesHaveContinuousOrigins() {
+        val state = PrintStudioState(paperId = "a4", tiledCols = 2, tiledRows = 2, bleedMm = 3f, fitMode = PrintFitMode.FIT)
+        val poster = PrintGeometry.poster(state, 3000, 2000)
+        assertEquals(1.5f, poster.imageWidth / poster.imageHeight, 0.001f)
+        assertEquals(poster.contentWidth * 2, poster.imageWidth, 0.001f)
+        assertEquals(poster.contentWidth to poster.contentHeight, poster.origin(3, 2))
+        assertEquals(4, PrintGeometry.pageCount(state))
+    }
+    @Test fun posterFillCropsAndStretchIsExplicit() {
+        val state = PrintStudioState(paperId = "a4", tiledRows = 2, fitMode = PrintFitMode.FILL)
+        val fill = PrintGeometry.poster(state, 3000, 2000)
+        assertEquals(1.5f, fill.imageWidth / fill.imageHeight, 0.001f)
+        assertEquals(fill.contentHeight * 2, fill.imageHeight, 0.001f)
+        assertTrue(fill.imageLeft < 0f)
+        val stretch = PrintGeometry.poster(state.copy(fitMode = PrintFitMode.STRETCH), 3000, 2000)
+        assertEquals(stretch.contentWidth, stretch.imageWidth, 0.001f)
+    }
+    @Test fun printPageRangesAreBoundedAndDeduplicated() {
+        assertEquals(listOf(0, 2, 3), PrintGeometry.selectedPages(4, listOf(0..0, 2..8, 3..3)))
+        assertEquals(listOf(0, 1, 2, 3), PrintGeometry.selectedPages(4, listOf(0..Int.MAX_VALUE)))
+        assertTrue(PrintGeometry.exportEdge(64L * 1024 * 1024) < PrintGeometry.exportEdge(512L * 1024 * 1024))
+    }
 }

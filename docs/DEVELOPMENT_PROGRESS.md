@@ -9,7 +9,7 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 | 2 | Increment 2A passed all automated gates (run 51637492489). Increment 2B passed automated gates (run 51638197242); physical playback verification pending. |
 | 3 | Stage 3A passed all automated gates (run 51639838990); visual/device evidence pending. Workspace-by-workspace refinement remains. |
 | 4 | Stage 4A passed all automated gates (run 51641222632). Stage 4B passed automated gates (run 51642066955); physical-device validation pending. |
-| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer candidate; run 51700636703 exposed a nested Compose constraints scope compilation error; corrected. Run 51700948045 passed unit tests/build but lint required explicit Media3 ExperimentalApi opt-in; corrected, revalidation pending. Remaining advanced effects pending. |
+| 5 | Stage 5A passed automated gates (run 51642725764). Stage 5B passed automated gates (run 51643388580). Stage 5C composition/export passed automated gates (run 51699783110). Stage 5D real-time preview, timeline and equalizer passed automated gates (run 51701449006, attempt 2; recovered from compile/lint issues and transient Robolectric dependency download failure). Stage 5E print/transition correctness candidate; CI pending. Remaining advanced effects pending. |
 | 6 | Pending: performance, accessibility, diagnostics, compatibility and resource ownership. |
 | 7 | Pending: integrated regression and device acceptance checklist, single isolated review APK. |
 
@@ -79,6 +79,13 @@ Active isolated review branch: `codex/stage-1-playback-reliability`, PR #2. Main
 - Responsive video editor with real duration-proportional clip, audio and caption lanes, clip ordering, source trim/volume/mute, adjustable title and aspect, real audio-file insertion with source trim and timeline position, fade duration and removal. Replace fake waveform/scopes with honest timed lanes and explicit limits.
 - Add five-band peaking biquad equalizer (per-channel PCM16/float, reset on seek/flush) to the timeline mix and two frequency-response/channel-isolation tests. Unsupported effects remain explicit rather than silently lost, including reverse, PIP, overlap transitions, keyframes, chroma, stabilization, denoise, auto-ducking and live scopes.
 - These changes need automated validation and actual codec/preview/gesture verification. No final APK designation yet.
+
+## Stage 5E — print output integrity and genuine transition rendering
+- Decode print sources separately from the preview at a process-heap-bounded maximum, report the actual effective PPI of the export source, retain fitted physical dimensions and unique output filenames. PDF failure cleans only the newly created incomplete output, and native print runs document rendering on a worker, honors requested pages and cancellation, and rejects incompatible paper/orientation rather than silently resizing.
+- Compute one aspect-preserving poster fit/fill transformation across all tiles, with explicit Stretch mode, consistent tile origins and selectable page previews. PPI is calculated using the same geometry; the actual printer may still scale/clip, so measure final output using actual-size settings.
+- Render non-overlapping dip-to-black video transition in timeline preview/export (no clip-duration or audio changes), expose its duration, implement title fade and expose existing tint/highlight/shadow grade parameters. Block unsupported HDR text/dip effects rather than quietly alter HDR output.
+- Add three print geometry/page-range tests and one transition timing test. Other overlapping transitions, reverse, PIP, transform animations, chroma key, stabilization, denoise and live video scopes remain pending and are not claimed.
+- References: [Custom print documents](https://developer.android.com/training/printing/custom-docs), [PrintDocumentAdapter](https://developer.android.com/reference/android/print/PrintDocumentAdapter).
 
 ## Remaining checks
 - CI must pass unchanged unit test, APK build and lint gates. Verify foreground service behavior on the physical phone, and check Stage 3A visual/device behavior in final review.

@@ -143,7 +143,7 @@ internal object VideoTimelineEngine {
             val effects = mutableListOf<Effect>()
             if (!audioOnly) {
                 if (state.colorGrade != VideoColorGrade()) effects.add(colorLut(state.colorGrade))
-                if (state.subtitles.isNotEmpty() || state.titleOverlayText.isNotBlank() || abs(state.colorGrade.vignette) > 0.01f) {
+                if (state.subtitles.isNotEmpty() || state.titleOverlayText.isNotBlank() || abs(state.colorGrade.vignette) > 0.01f || VideoTimelinePolicy.dips(state.clips).isNotEmpty()) {
                     effects.add(OverlayEffect(listOf(TimelineOverlay(state))))
                 }
             }
@@ -215,6 +215,8 @@ internal object VideoTimelineEngine {
     /** Timeline timestamps, real text layout (including RTL), not a UI-only caption. */
     private class TimelineOverlay(private val state: VideoProjectState) : CanvasOverlay(true) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dips = VideoTimelinePolicy.dips(state.clips)
+        private val totalMs = VideoTimelinePolicy.duration(state.clips)
         private var lastSize = 0 to 0
         private var vignette: Shader? = null
         private var lastCaption = ""
@@ -237,13 +239,23 @@ internal object VideoTimelineEngine {
             }
             vignette?.let { paint.shader = it; canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint); paint.shader = null }
             val ms = presentationTimeUs / 1000L
+            val black = dips.maxOfOrNull { it.alpha(ms) } ?: 0f
+            if (black > 0f) {
+                paint.color = Color.argb((black * 255).roundToInt().coerceIn(0, 255), 0, 0, 0)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            }
             val cue = state.subtitles.firstOrNull { ms >= it.startMs && ms < it.endMs }
             val key = cue?.let { it.id + it.text + it.stylePreset }.orEmpty()
             if (lastCaption != key) {
                 lastCaption = key
                 captionLayout = cue?.let { layout(it.text, it.stylePreset, w, h) }
             }
-            titleLayout?.let { drawLayout(canvas, it, h * 0.07f) }
+            titleLayout?.let {
+                val edge = minOf(350L, totalMs / 2L).coerceAtLeast(1L)
+                val alpha = if (state.titleAnimation == "Fade")
+                    minOf(ms.toFloat() / edge, (totalMs - ms).toFloat() / edge).coerceIn(0f, 1f) else 1f
+                drawLayout(canvas, it, h * 0.07f, alpha)
+            }
             captionLayout?.let { drawLayout(canvas, it, (h * 0.92f - it.height).coerceAtLeast(0f)) }
         }
 
@@ -261,11 +273,14 @@ internal object VideoTimelineEngine {
             return result
         }
 
-        private fun drawLayout(canvas: Canvas, text: StaticLayout, y: Float) {
+        private fun drawLayout(canvas: Canvas, text: StaticLayout, y: Float, alpha: Float = 1f) {
             val x = (canvas.width - text.width) / 2f
-            paint.color = Color.argb(155, 0, 0, 0)
+            paint.color = Color.argb((155f * alpha).roundToInt(), 0, 0, 0)
             canvas.drawRoundRect(x - 8, y - 4, x + text.width + 8, y + text.height + 4, 8f, 8f, paint)
+            val oldAlpha = text.paint.alpha
+            text.paint.alpha = (alpha * 255).roundToInt()
             canvas.save(); canvas.translate(x, y); text.draw(canvas); canvas.restore()
+            text.paint.alpha = oldAlpha
         }
     }
 }

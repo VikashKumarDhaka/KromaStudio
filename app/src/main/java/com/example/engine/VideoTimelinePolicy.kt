@@ -51,7 +51,7 @@ internal object VideoTimelinePolicy {
             if (clip.sourceDurationMs <= 0L || clip.trimStartMs < 0L || clip.trimEndMs <= clip.trimStartMs || clip.trimEndMs > clip.sourceDurationMs) add("$label: invalid source or trim range")
             if (!clip.speed.isFinite() || clip.speed !in 0.1f..8f) add("$label: invalid speed")
             if (clip.isReversed) add("$label: reverse playback")
-            if (clip.transitionIn != TransitionType.NONE && i > 0) add("$label: ${clip.transitionIn.label} transition")
+            if (clip.transitionIn !in setOf(TransitionType.NONE, TransitionType.DIP_TO_BLACK) && i > 0) add("$label: ${clip.transitionIn.label} transition")
             if (clip.chromaKeyEnabled) add("$label: chroma key")
             if (clip.stabilizationEnabled) add("$label: stabilization")
             if (clip.keyframes.isNotEmpty()) add("$label: transform keyframes")
@@ -68,6 +68,30 @@ internal object VideoTimelinePolicy {
             if (track.sourceUri.isBlank() || track.startMs < 0 || track.durationMs <= 0 || track.sourceStartMs < 0 || track.sourceStartMs >= track.sourceDurationMs || track.volume !in 0f..1f) add("Audio track ${i + 1}: invalid source or range")
             if (track.noiseReduction != 0f) add("Audio track ${i + 1}: noise reduction")
             if (track.autoDucking) add("Audio track ${i + 1}: auto ducking")
+        }
+    }
+
+    data class Dip(val boundaryMs: Long, val beforeMs: Long, val afterMs: Long) {
+        fun alpha(timeMs: Long): Float {
+            val delta = timeMs - boundaryMs
+            return when {
+                delta < 0L && beforeMs > 0L -> (1f + delta.toFloat() / beforeMs).coerceIn(0f, 1f)
+                delta >= 0L && afterMs > 0L -> (1f - delta.toFloat() / afterMs).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        }
+    }
+
+    fun dips(clips: List<VideoClipItem>): List<Dip> = buildList {
+        var boundary = 0L
+        clips.forEachIndexed { index, clip ->
+            if (index > 0 && clip.transitionIn == TransitionType.DIP_TO_BLACK) {
+                val half = (clip.transitionDurationMs.coerceIn(100L, 4000L) / 2L)
+                // A dip occupies existing time; it never silently overlaps or shortens clips.
+                add(Dip(boundary, minOf(half, clips[index - 1].effectiveDurationMs / 2L),
+                    minOf(half, clip.effectiveDurationMs / 2L)))
+            }
+            boundary += clip.effectiveDurationMs
         }
     }
 

@@ -247,7 +247,7 @@ fun VideoEditorScreen(
                     }
                     VideoToolTab.SPEED -> VideoSpeedPanel(clip, onUpdateSelectedClip)
                     VideoToolTab.COLOR -> VideoColorPanel(state.colorGrade, onUpdateColorGrade)
-                    VideoToolTab.TRANSITION -> VideoTransitionPanel(clip, onUpdateSelectedClip)
+                    VideoToolTab.TRANSITION -> VideoTransitionPanel(clip, state.clips.indexOfFirst { it.id == clip?.id } > 0, onUpdateSelectedClip)
                     VideoToolTab.OVERLAY -> {
                         Text("Picture-in-picture, chroma key and stabilization are not yet rendered. Existing project settings can be removed to export the supported edit.",
                             style = MaterialTheme.typography.bodySmall)
@@ -265,6 +265,13 @@ fun VideoEditorScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Video title") }, modifier = Modifier.weight(1f), singleLine = true)
                             Button(onClick = { onUpdateProject({ it.copy(titleOverlayText = title.trim()) }, "Title") }) { Text("Apply") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Static", "Fade").forEach { animation ->
+                                FilterChip(selected = state.titleAnimation == animation,
+                                    onClick = { onUpdateProject({ it.copy(titleAnimation = animation) }, "Title animation") },
+                                    label = { Text(animation) })
+                            }
                         }
                         VideoCaptionsPanel(state.subtitles, onAddSubtitle, onDeleteSubtitle, { showSrt = true }, onExportSrt, onSpeakTts)
                     }
@@ -516,6 +523,10 @@ private fun VideoColorPanel(
         StudioSlider("Contrast", grade.contrast, -100f..100f) { v -> onUpdate { it.copy(contrast = v) } }
         StudioSlider("Saturation", grade.saturation, -100f..100f) { v -> onUpdate { it.copy(saturation = v) } }
         StudioSlider("Temperature", grade.temperature, -100f..100f) { v -> onUpdate { it.copy(temperature = v) } }
+        StudioSlider("Tint", grade.tint, -100f..100f) { v -> onUpdate { it.copy(tint = v) } }
+        StudioSlider("Highlights", grade.highlights, -100f..100f) { v -> onUpdate { it.copy(highlights = v) } }
+        StudioSlider("Shadows", grade.shadows, -100f..100f) { v -> onUpdate { it.copy(shadows = v) } }
+        if (grade.denoise != 0f) OutlinedButton(onClick = { onUpdate { it.copy(denoise = 0f) } }) { Text("Clear unsupported denoise") }
         StudioSlider("Vignette", grade.vignette, -100f..100f) { v -> onUpdate { it.copy(vignette = v) } }
     }
 }
@@ -523,21 +534,27 @@ private fun VideoColorPanel(
 @Composable
 private fun VideoTransitionPanel(
     clip: VideoClipItem?,
+    hasPrevious: Boolean,
     onUpdateClip: ((VideoClipItem) -> VideoClipItem, String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Transition", style = MaterialTheme.typography.titleSmall)
-        Text("Cut is currently rendered. Overlapping transitions require additional composition support.", style = MaterialTheme.typography.bodySmall)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TransitionType.entries.forEach { t ->
-                FilterChip(
-                    selected = clip?.transitionIn == t,
-                    enabled = t == TransitionType.NONE,
-                    onClick = { onUpdateClip({ it.copy(transitionIn = t) }, "Transition ${t.label}") },
-                    label = { Text(t.label, style = MaterialTheme.typography.labelSmall) }
-                )
+        if (!hasPrevious) Text("Select the second or a later clip to set its incoming transition.", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(TransitionType.NONE, TransitionType.DIP_TO_BLACK).forEach { transition ->
+                FilterChip(selected = clip?.transitionIn == transition, enabled = hasPrevious,
+                    onClick = { onUpdateClip({ it.copy(transitionIn = transition) }, "Transition") },
+                    label = { Text(transition.label) })
             }
         }
+        if (hasPrevious && clip?.transitionIn == TransitionType.DIP_TO_BLACK) {
+            StudioSlider("Dip duration", clip.transitionDurationMs.toFloat(), 100f..4000f, defaultValue = 500f,
+                formatValue = { "%.1fs".format(it / 1000f) }) { value ->
+                onUpdateClip({ it.copy(transitionDurationMs = value.toLong()) }, "Dip duration")
+            }
+            Text("Video fades to black at the cut; clip timing and audio stay unchanged.", style = MaterialTheme.typography.bodySmall)
+        }
+        if (hasPrevious && clip != null && clip.transitionIn !in setOf(TransitionType.NONE, TransitionType.DIP_TO_BLACK))
+            Text("This saved transition is not rendered yet. Select Cut or Dip Black to export.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

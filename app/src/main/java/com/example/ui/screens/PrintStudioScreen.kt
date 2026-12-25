@@ -42,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +74,7 @@ import com.example.ui.components.InteractiveCanvasViewport
 import com.example.ui.components.StudioBadge
 import com.example.ui.components.StudioSlider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,10 +93,14 @@ fun PrintStudioScreen(
     var state by remember { mutableStateOf(PrintStudioState()) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var activeTab by remember { mutableStateOf("PHOTO") } // PAPER, PHOTO, LAYOUT, TILE
+    var exporting by remember { mutableStateOf(false) }
+    var tileIndex by remember { mutableStateOf(0) }
     var gestureMode by remember { mutableStateOf("PHOTO") } // PHOTO (edit inside frame) vs SHEET (workspace zoom)
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            tileIndex = 0
             state = state.copy(
                 sourceUri = uri.toString(),
                 sampleDrawableName = null,
@@ -119,7 +126,11 @@ fun PrintStudioScreen(
             ?: PrintLayoutMetrics(0, "No photo", 0, 0, 1)
     }
     val paperRatio = layout.paper.width / layout.paper.height
-    LaunchedEffect(tiled) { if (tiled) { gestureMode = "SHEET"; activeTab = "TILE" } }
+    val pageCount = PrintGeometry.pageCount(state)
+    LaunchedEffect(tiled, pageCount) {
+        tileIndex = tileIndex.coerceIn(0, pageCount - 1)
+        if (tiled) { gestureMode = "SHEET"; activeTab = "TILE" }
+    }
 
     Column(
         modifier = modifier
@@ -211,7 +222,7 @@ fun PrintStudioScreen(
                         }
                 ) {
                     drawIntoCanvas { canvas ->
-                        PrintEngine.drawPreview(canvas.nativeCanvas, source, state, size.width, size.height)
+                        PrintEngine.drawPreview(canvas.nativeCanvas, source, state, size.width, size.height, tileIndex)
                     }
                 }
             } else {
@@ -220,11 +231,15 @@ fun PrintStudioScreen(
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (valid && sourceBitmap != null) "${metrics.effectivePpi} PPI · ${metrics.ppiQualityLabel}" else "No print preview",
+            Text(if (valid && sourceBitmap != null) "Preview ${metrics.effectivePpi} PPI" else "No print preview",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f))
-            Text(if (metrics.totalTiles > 1) "Page 1 of ${metrics.totalTiles}" else "${metrics.paperUtilizationPct}% used",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (pageCount > 1) {
+                TextButton(onClick = { tileIndex-- }, enabled = tileIndex > 0) { Text("Prev") }
+                Text("${tileIndex + 1}/$pageCount", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { tileIndex++ }, enabled = tileIndex < pageCount - 1) { Text("Next") }
+            } else Text("${metrics.paperUtilizationPct}% used", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
@@ -309,6 +324,11 @@ fun PrintStudioScreen(
                             Text("Poster tiling · first page preview", style = MaterialTheme.typography.titleSmall)
                             StudioSlider("Columns", state.tiledCols.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledCols = it.toInt()) }
                             StudioSlider("Rows", state.tiledRows.toFloat(), 1f..4f, defaultValue = 1f, formatValue = { "%.0f".format(it) }) { state = state.copy(tiledRows = it.toInt()) }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PrintFitMode.entries.forEach { fit ->
+                                    FilterChip(selected = state.fitMode == fit, onClick = { state = state.copy(fitMode = fit) }, label = { Text(fit.label) })
+                                }
+                            }
                             Text("Total pages: ${state.tiledCols * state.tiledRows} (${paper.label} each). Photo framing is not applied to tiled posters.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -323,34 +343,36 @@ fun PrintStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        enabled = valid && sourceBitmap != null,
+                        enabled = valid && sourceBitmap != null && !exporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@OutlinedButton
+                            val snapshot = state
+                            exporting = true
                             scope.launch {
                                 try {
-                                    val pdf = withContext(Dispatchers.IO) { PrintEngine.exportTrueSizePdf(context, "Kroma_Print", src, state) }
-                                    DiagnosticLogger.info("Print", "exportPdf", "Exported ${paper.label} PDF (${pdf.length() / 1024} KB)")
-                                    onMessage("Exported true-size PDF (${pdf.length() / 1024} KB)")
-                                    try { MediaExportManager.shareFile(context, pdf, "application/pdf") } catch (_: Throwable) {}
-                                } catch (t: Throwable) {
-                                    DiagnosticLogger.error("Print", "exportPdfFailed", "PDF export failed: ${t.message}", throwable = t)
-                                    onMessage("PDF export failed: ${t.localizedMessage}")
-                                }
+                                    val result = withContext(Dispatchers.IO) { PrintEngine.exportOriginalPdf(context, "Kroma_Print", snapshot) }
+                                    MediaExportManager.shareFile(context, result.file, "application/pdf")
+                                    onMessage("PDF ready · " + result.metrics.effectivePpi + " PPI. Choose actual size when printing.")
+                                    DiagnosticLogger.info("Print", "exportPdf", "PDF created at " + result.metrics.effectivePpi + " PPI")
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    DiagnosticLogger.error("Print", "exportPdfFailed", "PDF export failed", throwable = e)
+                                    onMessage("Could not export PDF: " + (e.localizedMessage ?: "Unknown error"))
+                                } finally { exporting = false }
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("print_export_pdf_button")
+                        modifier = Modifier.weight(1f).testTag("print_export_pdf_button")
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save PDF")
+                        Text(if (exporting) "Rendering…" else "Save PDF")
                     }
                     Button(
-                        enabled = valid && sourceBitmap != null,
+                        enabled = valid && sourceBitmap != null && !exporting,
                         onClick = {
-                            val src = sourceBitmap ?: return@Button
-                            PrintEngine.launchNativePrint(context, "Kroma Print ${frame.label}", src, state)
+                            try { PrintEngine.launchNativePrint(context, "Kroma Print " + frame.label, state) }
+                            catch (e: Exception) { onMessage(e.localizedMessage ?: "Could not open printing") }
                         },
-                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("print_native_button")
+                        modifier = Modifier.weight(1.2f).testTag("print_native_button")
                     ) {
                         Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

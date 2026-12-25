@@ -23,6 +23,8 @@ import com.example.model.PrintLayoutMetrics
 import com.example.model.PrintStudioState
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -44,15 +46,15 @@ object PrintEngine {
     ): PrintLayoutMetrics {
         val layout = PrintGeometry.layout(state)
         val tiled = PrintGeometry.tiled(state)
-        val margin = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else state.bleedMm.coerceAtLeast(0f)
-        val targetW = if (tiled) (layout.paper.width - 2f * margin) * state.tiledCols.coerceIn(1, 4) else layout.innerWidth
-        val targetH = if (tiled) (layout.paper.height - 2f * margin) * state.tiledRows.coerceIn(1, 4) else layout.innerHeight
-        val sx = targetW / imageWidthPx.coerceAtLeast(1)
-        val sy = targetH / imageHeightPx.coerceAtLeast(1)
-        val mmPerPixel = if (tiled) max(sx, sy) else when (state.fitMode) {
-            PrintFitMode.FIT -> min(sx, sy)
-            PrintFitMode.FILL, PrintFitMode.BORDERLESS, PrintFitMode.STRETCH -> max(sx, sy)
-        } * state.photoZoom.coerceIn(0.5f, 5f)
+        val poster = if (tiled) PrintGeometry.poster(state, imageWidthPx, imageHeightPx) else null
+        val margin = poster?.margin ?: 0f
+        val sx = layout.innerWidth / imageWidthPx.coerceAtLeast(1)
+        val sy = layout.innerHeight / imageHeightPx.coerceAtLeast(1)
+        val mmPerPixel = if (poster != null) {
+            max(poster.imageWidth / imageWidthPx.coerceAtLeast(1), poster.imageHeight / imageHeightPx.coerceAtLeast(1))
+        } else {
+            (if (state.fitMode == PrintFitMode.FIT) min(sx, sy) else max(sx, sy)) * state.photoZoom.coerceIn(0.5f, 5f)
+        }
         val effPpi = if ((!tiled && !layout.fits) || mmPerPixel <= 0f) 0 else (25.4f / mmPerPixel).roundToInt().coerceAtLeast(1)
 
         val quality = when {
@@ -90,96 +92,124 @@ object PrintEngine {
     }
 
     /** Draw directly into a hardware-backed preview canvas without allocating a sheet bitmap. */
-    fun drawPreview(canvas: Canvas, source: Bitmap, state: PrintStudioState, width: Float, height: Float) {
+    fun drawPreview(canvas: Canvas, source: Bitmap, state: PrintStudioState, width: Float, height: Float, tileIndex: Int = 0) {
         if (width <= 0f || height <= 0f) return
         val size = PrintGeometry.paperSize(state)
         val save = canvas.save()
         try {
             canvas.clipRect(0f, 0f, width, height)
-            drawSheetToCanvas(canvas, source, state, width, height, size.width, size.height, tileIndex = 0)
+            drawSheetToCanvas(canvas, source, state, width, height, size.width, size.height, tileIndex = tileIndex.coerceIn(0, PrintGeometry.pageCount(state) - 1))
         } finally { canvas.restoreToCount(save) }
     }
 
-    fun exportTrueSizePdf(context: Context, title: String, source: Bitmap, state: PrintStudioState): File {
-        require(PrintGeometry.tiled(state) || PrintGeometry.layout(state).fits) { "Selected frame does not fit the paper" }
-        val paper = PrintCatalog.find(state.paperId)
-        val pwMm = if (state.landscape) max(paper.widthMm, paper.heightMm) else min(paper.widthMm, paper.heightMm)
-        val phMm = if (state.landscape) min(paper.widthMm, paper.heightMm) else max(paper.widthMm, paper.heightMm)
-        val ptW = ((pwMm / 25.4f) * 72f).roundToInt().coerceAtLeast(100)
-        val ptH = ((phMm / 25.4f) * 72f).roundToInt().coerceAtLeast(100)
+    data class PrintExport(val file: File, val metrics: PrintLayoutMetrics)
 
-        val totalTiles = (state.tiledCols.coerceIn(1, 4) * state.tiledRows.coerceIn(1, 4))
-        val doc = PdfDocument()
-        for (tileIdx in 0 until totalTiles) {
-            val pageInfo = PdfDocument.PageInfo.Builder(ptW, ptH, tileIdx + 1).create()
-            val page = doc.startPage(pageInfo)
-            drawSheetToCanvas(page.canvas, source, state, ptW.toFloat(), ptH.toFloat(), pwMm, phMm, tileIndex = tileIdx, preview = false)
-            doc.finishPage(page)
-        }
+    private fun loadPrintSource(context: Context, state: PrintStudioState): Bitmap =
+        MediaExportManager.loadWorkingBitmap(context, state.sourceUri, state.sampleDrawableName,
+            PrintGeometry.exportEdge(Runtime.getRuntime().maxMemory()))
+            ?: error("Could not decode source at print resolution. Reselect the photo or use a smaller source.")
 
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val safe = title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "kroma_print" }
-        val outFile = File(dir, "${safe}_${paper.id}_${System.currentTimeMillis()}.pdf")
-        FileOutputStream(outFile).use { doc.writeTo(it) }
-        doc.close()
-        return outFile
+    /** Decode independently of the preview; report actual output-source PPI. */
+    fun exportOriginalPdf(context: Context, title: String, state: PrintStudioState): PrintExport {
+        val source = loadPrintSource(context, state)
+        try {
+            return PrintExport(exportTrueSizePdf(context, title, source, state),
+                calculateMetrics(source.width, source.height, state))
+        } finally { source.recycle() }
     }
 
-    fun launchNativePrint(context: Context, jobName: String, source: Bitmap, state: PrintStudioState) {
-        val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    fun exportTrueSizePdf(context: Context, title: String, source: Bitmap, state: PrintStudioState): File {
         val paper = PrintCatalog.find(state.paperId)
-        val pwMm = if (state.landscape) max(paper.widthMm, paper.heightMm) else min(paper.widthMm, paper.heightMm)
-        val phMm = if (state.landscape) min(paper.widthMm, paper.heightMm) else max(paper.widthMm, paper.heightMm)
-        val totalTiles = (state.tiledCols.coerceIn(1, 4) * state.tiledRows.coerceIn(1, 4))
-
-        val adapter = object : PrintDocumentAdapter() {
-            override fun onLayout(
-                oldAttributes: PrintAttributes?,
-                newAttributes: PrintAttributes?,
-                cancellationSignal: CancellationSignal?,
-                callback: LayoutResultCallback?,
-                extras: Bundle?
-            ) {
-                if (cancellationSignal?.isCanceled == true) {
-                    callback?.onLayoutCancelled()
-                    return
-                }
-                val info = PrintDocumentInfo.Builder("$jobName.pdf")
-                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO)
-                    .setPageCount(totalTiles)
-                    .build()
-                callback?.onLayoutFinished(info, true)
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safe = title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "kroma_print" }
+        val outFile = File(dir, safe + "_" + paper.id + "_" + java.util.UUID.randomUUID() + ".pdf")
+        try {
+            FileOutputStream(outFile).use { out ->
+                writeDocument(out, source, state, (0 until PrintGeometry.pageCount(state)).toList(), null)
             }
-
-            override fun onWrite(
-                pages: Array<out PageRange>?,
-                destination: ParcelFileDescriptor?,
-                cancellationSignal: CancellationSignal?,
-                callback: WriteResultCallback?
-            ) {
-                if (destination == null) {
-                    callback?.onWriteFailed("Missing output descriptor")
-                    return
-                }
-                try {
-                    val file = exportTrueSizePdf(context, jobName, source, state)
-                    FileOutputStream(destination.fileDescriptor).use { out ->
-                        file.inputStream().use { inp -> inp.copyTo(out) }
-                    }
-                    callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-                } catch (t: Throwable) {
-                    callback?.onWriteFailed(t.localizedMessage ?: "Print failed")
-                }
-            }
+            check(outFile.length() > 0L) { "Empty print PDF" }
+            return outFile
+        } catch (t: Throwable) {
+            outFile.delete()
+            throw t
         }
+    }
 
-        val mediaSize = PrintAttributes.MediaSize(
-            paper.id.uppercase(),
-            paper.label,
-            (pwMm / 25.4f * 1000f).roundToInt(),
-            (phMm / 25.4f * 1000f).roundToInt()
-        )
-        pm.print(jobName, adapter, PrintAttributes.Builder().setMediaSize(mediaSize).build())
+    private fun writeDocument(out: OutputStream, source: Bitmap, state: PrintStudioState,
+        pages: List<Int>, cancellation: CancellationSignal?) {
+        require((PrintGeometry.tiled(state) || PrintGeometry.layout(state).fits) && pages.isNotEmpty()) { "Invalid print layout or page range" }
+        val size = PrintGeometry.paperSize(state)
+        val ptW = (size.width / 25.4f * 72f).roundToInt().coerceAtLeast(1)
+        val ptH = (size.height / 25.4f * 72f).roundToInt().coerceAtLeast(1)
+        val doc = PdfDocument()
+        try {
+            pages.forEach { tileIdx ->
+                cancellation?.throwIfCanceled()
+                val page = doc.startPage(PdfDocument.PageInfo.Builder(ptW, ptH, tileIdx + 1).create())
+                try {
+                    drawSheetToCanvas(page.canvas, source, state, ptW.toFloat(), ptH.toFloat(),
+                        size.width, size.height, tileIdx, preview = false)
+                } finally { doc.finishPage(page) }
+            }
+            cancellation?.throwIfCanceled()
+            doc.writeTo(out)
+            cancellation?.throwIfCanceled()
+        } finally { doc.close() }
+    }
+
+    fun launchNativePrint(context: Context, jobName: String, state: PrintStudioState) {
+        val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: error("Printing service unavailable")
+        val paper = PrintCatalog.find(state.paperId)
+        val size = PrintGeometry.paperSize(state)
+        val totalTiles = PrintGeometry.pageCount(state)
+        val mediaSize = PrintAttributes.MediaSize(paper.id.uppercase(), paper.label,
+            (size.width / 25.4f * 1000f).roundToInt(), (size.height / 25.4f * 1000f).roundToInt())
+        val app = context.applicationContext
+        val adapter = object : PrintDocumentAdapter() {
+            private val worker = Executors.newSingleThreadExecutor()
+            override fun onLayout(oldAttributes: PrintAttributes?, newAttributes: PrintAttributes?,
+                cancellationSignal: CancellationSignal?, callback: LayoutResultCallback?, extras: Bundle?) {
+                if (cancellationSignal?.isCanceled == true) { callback?.onLayoutCancelled(); return }
+                val selected = newAttributes?.mediaSize
+                if (selected != null && (kotlin.math.abs(selected.widthMils - mediaSize.widthMils) > 10 ||
+                        kotlin.math.abs(selected.heightMils - mediaSize.heightMils) > 10)) {
+                    callback?.onLayoutFailed("Select the same paper size and orientation as in Print & Frame to retain physical dimensions.")
+                    return
+                }
+                callback?.onLayoutFinished(PrintDocumentInfo.Builder(jobName + ".pdf")
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO).setPageCount(totalTiles).build(),
+                    oldAttributes != newAttributes)
+            }
+
+            override fun onWrite(pages: Array<out PageRange>?, destination: ParcelFileDescriptor?,
+                cancellationSignal: CancellationSignal?, callback: WriteResultCallback?) {
+                if (destination == null) { callback?.onWriteFailed("Missing output descriptor"); return }
+                val requested = PrintGeometry.selectedPages(totalTiles,
+                    pages?.map { it.start..it.end } ?: listOf(0 until totalTiles))
+                worker.execute {
+                    var bitmap: Bitmap? = null
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(destination).use { out ->
+                            cancellationSignal?.throwIfCanceled()
+                            val source = loadPrintSource(app, state)
+                            bitmap = source
+                            writeDocument(out, source, state, requested, cancellationSignal)
+                        }
+                        if (cancellationSignal?.isCanceled == true) callback?.onWriteCancelled()
+                        else callback?.onWriteFinished(requested.map { PageRange(it, it) }.toTypedArray())
+                    } catch (t: Throwable) {
+                        if (cancellationSignal?.isCanceled == true) callback?.onWriteCancelled()
+                        else {
+                            DiagnosticLogger.warn("Print", "nativePrint", "Print failed: " + t.javaClass.simpleName)
+                            callback?.onWriteFailed("Could not render requested print pages.")
+                        }
+                    } finally { bitmap?.recycle() }
+                }
+            }
+            override fun onFinish() { worker.shutdown() }
+        }
+        pm.print(jobName, adapter, PrintAttributes.Builder().setMediaSize(mediaSize)
+            .setMinMargins(PrintAttributes.Margins.NO_MARGINS).build())
     }
 
     private fun drawSheetToCanvas(
@@ -212,13 +242,20 @@ object PrintEngine {
         val tCols = state.tiledCols.coerceIn(1, 4)
         val tRows = state.tiledRows.coerceIn(1, 4)
         if (tCols > 1 || tRows > 1) {
-            // Large-format poster tiling mode across multiple pages
-            val r = tileIndex / tCols
-            val c = tileIndex % tCols
-            val srcRect = Rect(c * source.width / tCols, r * source.height / tRows, (c + 1) * source.width / tCols, (r + 1) * source.height / tRows)
-            val margin = if (state.fitMode == PrintFitMode.BORDERLESS) 0f else state.bleedMm * mmToPx
-            val dstRect = RectF(margin, margin, canvasW - margin, canvasH - margin)
-            canvas.drawBitmap(source, srcRect, dstRect, imgPaint)
+            val poster = PrintGeometry.poster(state, source.width, source.height)
+            val (originX, originY) = poster.origin(tileIndex, tCols)
+            val margin = poster.margin * mmToPx
+            val dstRect = RectF(margin, margin, margin + poster.contentWidth * mmToPx, margin + poster.contentHeight * mmToPx)
+            val image = RectF(
+                margin + (poster.imageLeft - originX) * mmToPx,
+                margin + (poster.imageTop - originY) * mmToPx,
+                margin + (poster.imageLeft + poster.imageWidth - originX) * mmToPx,
+                margin + (poster.imageTop + poster.imageHeight - originY) * mmToPx)
+            val save = canvas.save()
+            try {
+                canvas.clipRect(dstRect)
+                canvas.drawBitmap(source, null, image, imgPaint)
+            } finally { canvas.restoreToCount(save) }
             if (state.showCutMarks) canvas.drawRect(dstRect, cutPaint)
             return
         }
